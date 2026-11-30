@@ -1,4 +1,4 @@
-name: glycokit
+name: glycokittest
 channels:
   - conda-forge
 dependencies:
@@ -15,4 +15,7 @@ dependencies:
   - numba
   - cupy # [not osx]
   - numba-cuda
+  - pip
+  - pip:
+    - .
 prefix: /home/r2/miniforge3/envs/glycotest
