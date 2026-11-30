@@ -258,30 +258,56 @@ def _sasa(argv):
     return sasa_parser().parse_args(["-a", "in.pdb", *argv])
 
 
-def test_sasa_parser_viewer_defaults():
+def test_sasa_parser_defaults():
     a = _sasa([])
-    assert a.write_vmd is None and a.write_chimerax is None
-    assert a.vmd_frame_offset == 0
-    assert a.chimerax_stat == "mean"
-    assert a.chimerax_structure is None
-    assert a.chimerax_palette == "white:blue"
+    assert a.selection == "protein" and a.sasa_probe == 1.4
+    assert a.write_vmd is False and a.write_chimerax is False
+    assert a.write_stats is False and a.write_plots is False
+    assert a.write_atom_areas is False
+    assert a.stats_bin_width == 5.0
+    assert a.plot_trajectories == "concatenated"
+    assert a.bfactor_frame is None and a.outdir is None
+    assert a.n_workers == 1 and a.color == "auto"
 
 
 @pytest.mark.parametrize(
-    "flag, dest",
-    [("--write-vmd", "write_vmd"), ("--write-chimerax", "write_chimerax")])
-def test_sasa_parser_optional_paths(flag, dest):
-    assert getattr(_sasa([flag]), dest) is True  # default name
-    assert getattr(_sasa([flag, "o/x"]), dest) == "o/x"  # explicit path
-    assert getattr(_sasa([flag, "-o", "d"]), dest) is True  # next option kept
+    "flag, dest", [
+        ("--write-vmd", "write_vmd"), ("--write-chimerax", "write_chimerax"),
+        ("--write-stats", "write_stats"), ("--write-plots", "write_plots"),
+        ("--write-atom-areas", "write_atom_areas"),
+    ])
+def test_sasa_parser_write_flags_are_switches(flag, dest):
+    assert getattr(_sasa([flag]), dest) is True
+    with pytest.raises(SystemExit) as exc:  # they take no value
+        _sasa([flag, "o/x"])
+    assert exc.value.code == 2
 
 
 @pytest.mark.parametrize(
-    "argv", [["--chimerax-stat", "mode"], ["--vmd-frame-offset", "1.5"], ])
-def test_sasa_parser_viewer_rejects(argv):
+    "argv", [
+        ["--chimerax-stat", "mode"], ["--vmd-frame-offset", "1"],
+        ["--chimerax-palette", "white:red"], ["--chimerax-structure", "s.pdb"],
+    ])
+def test_sasa_parser_has_no_per_viewer_options(argv, capsys):
+    """These were removed; the viewers are plain switches now."""
     with pytest.raises(SystemExit) as exc:
         _sasa(argv)
     assert exc.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_sasa_parser_stats_bin_width_must_be_positive(capsys):
+    assert _sasa(["--stats-bin-width", "2.5"]).stats_bin_width == 2.5
+    with pytest.raises(SystemExit):
+        _sasa(["--stats-bin-width", "0"])
+    assert "must be positive" in capsys.readouterr().err
+
+
+def test_sasa_parser_requires_a_topology(capsys):
+    with pytest.raises(SystemExit) as exc:
+        sasa_parser().parse_args([])
+    assert exc.value.code == 2
+    assert "-a" in capsys.readouterr().err
 
 
 def test_sasa_viewer_flags_match_glyco_run():
@@ -310,3 +336,11 @@ def test_plot_trajectories_option(parser):
          "separate"]).plot_trajectories == "separate"
     with pytest.raises(SystemExit):
         parser().parse_args([*argv, "--plot-trajectories", "joined"])
+
+
+@pytest.mark.parametrize("parser", [base_parser, sasa_parser])
+def test_frame_slicing_dests_are_shared(parser):
+    a = parser().parse_args(
+        ["-a", "in.pdb", "--start", "1", "--stop", "9", "--step", "2"])
+    assert (a.frame_start, a.frame_stop, a.frame_step) == (1, 9, 2)
+    assert a.frame_list is None
