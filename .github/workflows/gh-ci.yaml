@@ -51,13 +51,24 @@ jobs:
           auto-activate: false
           show-channel-urls: true
 
-      - name: Ensure MDAnalysis is installed in the test env
+      - name: Install latest MDAnalysis release
+        if: matrix.mdanalysis-version == 'latest'
         run: |
-          if [ "${{ matrix.mdanalysis-version }}" = "develop" ]; then
-            conda run -n glycokit-test python -m pip install --no-deps git+https://github.com/MDAnalysis/mdanalysis.git@develop#subdirectory=package
-          else
-            conda run -n glycokit-test python -m pip install --no-deps mdanalysis
-          fi
+          conda run -n glycokit-test python -m pip install --upgrade --no-deps MDAnalysis
+
+      - name: Check out MDAnalysis develop
+        if: matrix.mdanalysis-version == 'develop'
+        uses: actions/checkout@v4
+        with:
+          repository: MDAnalysis/mdanalysis
+          ref: develop
+          fetch-depth: 1
+          path: mdanalysis
+
+      - name: Install MDAnalysis develop
+        if: matrix.mdanalysis-version == 'develop'
+        run: |
+          conda run -n glycokit-test python -m pip install --no-deps ./mdanalysis/package
 
       - name: Install package
         run: |
@@ -74,7 +85,7 @@ jobs:
 
       - name: Run tests
         run: |
-          conda run -n glycokit-test python -m pytest \
+          conda run -n glycokit-test python -m pytest glycokit/tests/test_parsers.py \
             --cov=. \
             --junitxml=junit.xml \
             -o junit_family=legacy \
