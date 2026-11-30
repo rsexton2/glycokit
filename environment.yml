@@ -1,21 +1,22 @@
-name: glycokittest
+name: glycokit
 channels:
   - conda-forge
 dependencies:
-  - mdanalysis
-  - freesasa
-  - scipy
-  - ipython
-  - numpy
-  - pytest
-  - pytest-cov
   - ca-certificates
   - certifi
-  - openssl
-  - numba
   - cupy # [not osx]
+  - freesasa
+  - ipython
+  - mdanalysis
+  - numba
   - numba-cuda
+  - numpy
+  - openssl
   - pip
   - pip:
     - .
+  - pytest
+  - pytest-cov
+  - scipy
+  - streamlit
 prefix: /home/r2/miniforge3/envs/glycotest

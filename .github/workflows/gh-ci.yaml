@@ -41,12 +41,12 @@ jobs:
         uses: conda-incubator/setup-miniconda@v4
         with:
           python-version: ${{ matrix.python-version }}
-          environment-file: conda-lock.yml
+          environment-file: environment.yml
           add-pip-as-python-dependency: true
           miniforge-version: "latest"
           use-mamba: true
           channels: conda-forge
-          activate-environment: glycokit-test
+          activate-environment: glycokit
           auto-update-conda: true
           auto-activate: false
           show-channel-urls: true
@@ -54,7 +54,7 @@ jobs:
       - name: Install latest MDAnalysis release
         if: matrix.mdanalysis-version == 'latest'
         run: |
-          conda run -n glycokit-test python -m pip install --upgrade --no-deps MDAnalysis
+          conda install -n glycokit MDAnalysis
 
       - name: Check out MDAnalysis develop
         if: matrix.mdanalysis-version == 'develop'
@@ -68,15 +68,15 @@ jobs:
       - name: Install MDAnalysis develop
         if: matrix.mdanalysis-version == 'develop'
         run: |
-          conda run -n glycokit-test python -m pip install --no-deps ./mdanalysis/package
+          conda run -n glycokit python -m pip install --no-deps ./mdanalysis/package
 
-      - name: Install package
-        run: |
-          conda run -n glycokit-test python -m pip install . --no-deps
+      # - name: Install package
+      #   run: |
+      #     conda run -n glycokit-test python -m pip install . --no-deps
 
       - name: Python information
         run: |
-          conda run -n glycokit-test python - <<'PY'
+          conda run -n glycokit python - <<'PY'
           import sys
           import importlib.util
           print("python:", sys.executable)
@@ -85,7 +85,7 @@ jobs:
 
       - name: Run tests
         run: |
-          conda run -n glycokit-test python -m pytest glycokit/tests/test_parsers.py \
+          conda run -n glycokit python -m pytest glycokit/tests/test_parsers.py \
             --cov=. \
             --junitxml=junit.xml \
             -o junit_family=legacy \
