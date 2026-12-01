@@ -38,7 +38,7 @@ jobs:
           ulimit -a
 
       - name: Install conda dependencies
-        uses: conda-incubator/setup-miniconda@v4
+        uses: mamba-org/setup-micromamba@v2
         with:
           python-version: ${{ matrix.python-version }}
           environment-file: environment.yml
@@ -54,7 +54,7 @@ jobs:
       - name: Install latest MDAnalysis release
         if: matrix.mdanalysis-version == 'latest'
         run: |
-          conda install -n glycokit MDAnalysis
+          micromamba install -n glycokit MDAnalysis
 
       - name: Check out MDAnalysis develop
         if: matrix.mdanalysis-version == 'develop'
@@ -68,15 +68,15 @@ jobs:
       - name: Install MDAnalysis develop
         if: matrix.mdanalysis-version == 'develop'
         run: |
-          conda run -n glycokit python -m pip install --no-deps ./mdanalysis/package
+          micromamba run -n glycokit python -m pip install --no-deps ./mdanalysis/package
 
       # - name: Install package
       #   run: |
-      #     conda run -n glycokit-test python -m pip install . --no-deps
+      #     micromamba run -n glycokit-test python -m pip install . --no-deps
 
       - name: Python information
         run: |
-          conda run -n glycokit python - <<'PY'
+          micromamba run -n glycokit python - <<'PY'
           import sys
           import importlib.util
           print("python:", sys.executable)
@@ -85,7 +85,7 @@ jobs:
 
       - name: Run tests
         run: |
-          conda run -n glycokit python -m pytest glycokit/tests/test_parsers.py \
+          micromamba run -n glycokit python -m pytest glycokit/tests/test_parsers.py \
             --cov=. \
             --junitxml=junit.xml \
             -o junit_family=legacy \

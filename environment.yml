@@ -4,7 +4,8 @@ channels:
 dependencies:
   - ca-certificates
   - certifi
-  - sel(not osx): cupy # exclude for MacOS
+  - sel(linux): cupy
+  - sel(win): cupy
   - freesasa
   - ipython
   - mdanalysis
