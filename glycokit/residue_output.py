@@ -95,7 +95,6 @@ class ResidueOutputMixin(FrameMixin, TableWriterMixin, PdbWriterMixin,
     def _error(self, message, exc=ValueError):
         raise exc(message)
 
-
     def _stats_bin_width(self):
         """Histogram bin width; None: one bin per integer value 0..max.
 

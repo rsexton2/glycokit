@@ -140,7 +140,6 @@ class GlycoAnalysis(
     write_stats: bool
     write_vmd: bool
 
-
     @classmethod
     def get_supported_backends(cls):
         """
@@ -205,7 +204,6 @@ class GlycoAnalysis(
         self.gly_sel = resolve_glycan_selection(
             self.u, self.gly_sel, self._error)
         self._validate_atom_selections()
-
 
     @classmethod
     def from_args(cls, u, args, parser=None, verbose=False, **overrides):
@@ -404,14 +402,6 @@ class GlycoAnalysis(
             unsupported_backend=unsupported_backend,
             progressbar_kwargs=progressbar_kwargs,
         )
-
-
-    # endregion
-
-    # -------------------------------------------------------------
-    # region FreeSASA setup
-    # -------------------------------------------------------------
-
 
     # endregion
 
@@ -640,7 +630,7 @@ class GlycoAnalysis(
     # endregion
 
     # -------------------------------------------------------------
-    # region Geometry
+    # region Surface residues
     # ------------------------------------------------------------
 
     def surface_residue_rows(self, frame_index=None):
@@ -677,14 +667,6 @@ class GlycoAnalysis(
         """
         rows = self.surface_residue_rows(frame_index)
         return np.flatnonzero(np.isin(self._start_res_row, rows))
-
-
-    # endregion
-
-    # -------------------------------------------------------------
-    # region Visibility
-    # -------------------------------------------------------------
-
 
     # endregion
 
@@ -725,7 +707,7 @@ class GlycoAnalysis(
     # endregion
 
     # ---------------------------------------------------------
-    # region Output Helpers
+    # region Run bookkeeping
     # ---------------------------------------------------------
 
     def _trajectory_names(self):
@@ -797,7 +779,6 @@ class GlycoAnalysis(
             for c, r, n in zip(chains, resids, resnames)
         ]
 
-
     def _diag(self, *parts):
         """Dimmed diagnostic output, only with -v/--verbose."""
         if self._verbose:
@@ -806,9 +787,8 @@ class GlycoAnalysis(
     # endregion
 
     # --------------------------------------------------------------
-    # region Writers
+    # region Progress
     # --------------------------------------------------------------
-
 
     def _write_progress(self, current, total, stage=None):
         """Machine-readable progress JSON (``GLYCO_PROGRESS_FILE``)."""
