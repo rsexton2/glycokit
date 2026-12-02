@@ -88,14 +88,16 @@ def same_name_parts(tmp_path, n=2):
 
 
 def all_axes(fig):
-    """Axes of ``fig`` and of every (nested) subfigure.
+    """Axes of ``fig`` and of every (nested) subfigure, each once.
 
     plot_top_residues puts its panels in a subfigure when several
-    trajectories are plotted, and FigureBase.axes does not recurse.
+    trajectories are plotted.  Depending on the matplotlib version,
+    Figure.axes also lists the subfigures' axes, so duplicates are removed.
     """
     out = list(fig.axes)
     for sub in getattr(fig, "subfigs", ()):
         out.extend(all_axes(sub))
+    out = list({id(a): a for a in out}.values())
     return out
 
 

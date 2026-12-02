@@ -243,7 +243,8 @@ def test_write_bfactors(four_atoms, tmp_path):
     np.testing.assert_allclose(back.atoms.positions, 1.0, atol=1e-3)  # frame 1
     np.testing.assert_array_equal(
         np.load(tmp_path / "b_factors.npy"), [[1, 2], [3, 4]])
-    assert "CRYST1" not in out.read_text()  # no box: placeholder removed
+    # no box: the placeholder CRYST1 record is removed (REMARK 285 mentions it)
+    assert not any(ln.startswith("CRYST1") for ln in out.read_text().splitlines())
     assert u.trajectory.frame == 0
     np.testing.assert_allclose(u.atoms.tempfactors, [3, 3, 4, 0])  # kept set
 

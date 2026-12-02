@@ -236,7 +236,7 @@ def _approx_equal(got, expected, rel=1e-6):
 # --------------------------------------------------------------------------
 
 
-@pytest.fixture(name="first_case")
+@pytest.fixture(scope="session", name="first_case")
 def fixture_first_case(pytestconfig):
     """The first configured structure; skips without structures."""
     if not pytestconfig.glyco_cases:

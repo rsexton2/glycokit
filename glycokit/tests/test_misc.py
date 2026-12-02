@@ -144,8 +144,6 @@ def test_statistics_pdb_restores_tempfactors(tmp_path, universe):
     np.testing.assert_array_equal(g.u.atoms.tempfactors, before)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="trajectory_runs.csv is in no manifest (OUTPUT_FILES)")
 def test_glyco_output_files_manifest(tmp_path, universe):
     GlycoAnalysis(
         universe, outdir=str(tmp_path), write_stats=True, write_plots=True,
@@ -241,8 +239,9 @@ def test_plot_top_residues_with_margins(tmp_path, traj_mode, n, monkeypatch):
 
     shown = min(n, len(obj._residue_column_atoms()))
     visible = [a for a in all_axes(figs[0]) if a.get_visible()]
-    # one axis per shown panel + one legend axis
-    assert len(visible) == shown + 1
+    # a series axis and a margin histogram per shown residue; the legend is
+    # a figure legend (no axis)
+    assert len(visible) == 2 * shown
     hists = [a for a in visible if a.patches]
     assert len(hists) == shown
 
