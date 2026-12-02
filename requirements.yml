@@ -1,0 +1,24 @@
+name: glycokit
+
+channels:
+  - conda-forge
+
+dependencies:
+  - ca-certificates
+  - certifi
+  - sel(linux): cupy
+  - sel(win): cupy
+  - freesasa
+  - ipython
+  - mdanalysis
+  - numba
+  - numba-cuda
+  - numpy
+  - openssl
+  - pip
+  - pip:
+    - .
+  - pytest
+  - pytest-cov
+  - scipy
+  - streamlit
