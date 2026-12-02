@@ -41,6 +41,7 @@ import math
 from collections import Counter
 from pathlib import Path
 
+import MDAnalysis as mda
 import numpy as np
 import pytest
 from MDAnalysis.coordinates.memory import MemoryReader
@@ -96,7 +97,7 @@ def fixture_gpu_subset(glyco, _parsed_universe):
     gly = gly.residues[:2].atoms
     near = _parsed_universe.select_atoms(
         "byres (protein and around 12 group gly)", gly=gly)
-    return glyco.mda.Merge(near, gly)
+    return mda.Merge(near, gly)
 
 
 @pytest.fixture(name="gpu_universe")
@@ -895,7 +896,7 @@ def test_trajectory_frame_equals_single_structure(
     u = glyco.load_universe(case.top, list(case.traj))
     ts = u.trajectory[frame]
     extra = {} if ts.dimensions is None else {"dimensions": ts.dimensions}
-    u1 = glyco.mda.Universe(
+    u1 = mda.Universe(
         case.top,
         u.atoms.positions.copy()[None], format=MemoryReader, **extra)
     single = runner(case, mode, frames=None, universe=u1)

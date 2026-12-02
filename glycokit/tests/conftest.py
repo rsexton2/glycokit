@@ -955,7 +955,7 @@ def _has_record_types(glyco, universe):
     try:
         universe.atoms.record_types  # noqa: B018
         return True
-    except (AttributeError, glyco.mda.exceptions.NoDataError):
+    except (AttributeError, mda.exceptions.NoDataError):
         return False
 
 
