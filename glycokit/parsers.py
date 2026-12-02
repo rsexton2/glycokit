@@ -10,7 +10,8 @@ from glycokit._cli_common import (
     non_negative_int, positive_float, resname_pair, segid,
 )
 from glycokit.config import (
-    COMPARE_DEFAULTS, COMPARE_ENV_PREFIX, _compare_default,
+    COMPARE_DEFAULTS, COMPARE_ENV_PREFIX, FRAME_NAME, PLOT_RUNS_NAME, X_COLUMNS,
+    Y_COLUMNS, _compare_default,
 )
 
 
@@ -574,7 +575,7 @@ def compare_parser():
     tools = parser.add_argument_group("programs")
     _add(
         tools, ("--glyco-command", ),
-        "command that runs glycokit, e.g. 'python -m glycokit.glyco'",
+        "command that runs glycokit, e.g. 'glyco'",
         env="GLYCO_COMMAND", type=command_line,
     )
     _add_shared(
@@ -688,4 +689,45 @@ def sasa_parser():
     add_color(misc)
     add_progress(misc)
 
+    return parser
+
+
+def plot_runs_parser():
+    parser = glyco_parser(
+        "glyco plot-runs",
+        "Overlay the per-frame results of several finished glyco runs in "
+        "one figure.", "example:\n"
+        "  glyco plot-runs glyco_a glyco_b -o compare.png\n"
+        "  glyco plot-runs runs/dc* --label-by params --x time\n"
+        "  glyco plot-runs runs/* --plot-trajectories separate\n",
+    )
+    parser.add_argument(
+        "outdirs", nargs="+", metavar="OUTDIR",
+        help="output directory of a finished glyco run (repeatable)")
+    add_option(
+        parser, ("--x", ), "x axis of the time series", dest="x",
+        choices=tuple(X_COLUMNS), default="frame")
+    add_option(
+        parser, ("--x-column", ), f"column of {FRAME_NAME} used as the x "
+        f"axis (default: the first recognised column)", dest="x_column",
+        default=None, metavar="NAME")
+    add_option(
+        parser, ("--y-column", ), f"column of {FRAME_NAME} used as the y "
+        f"axis (default: {Y_COLUMNS[0]})", dest="y_column", default=None,
+        metavar="NAME")
+    add_plot_trajectories(parser)
+    add_option(
+        parser, ("--label-by", ), "legend labels: path (the output directory "
+        "name), params (the parameters that differ between the runs), or "
+        "auto (params when they differ, else path)", dest="label_by",
+        choices=("path", "params", "auto"), default="path")
+    add_option(
+        parser, ("--title", ), "figure title", dest="title", default=None)
+    add_option(
+        parser, ("-o", "--output"), "PNG to write", dest="output",
+        default=PLOT_RUNS_NAME, metavar="PATH")
+    add_option(
+        parser, ("-y", "--force"), "overwrite without prompting", dest="force",
+        action="store_true")
+    add_color(parser)
     return parser

@@ -34,6 +34,22 @@ _GPU_MODES = ("default", )
 # ============= Helpers =============
 
 
+def _has_matplotlib():
+    return importlib.util.find_spec("matplotlib") is not None
+
+
+def prepare_plotting(fail):
+    """
+    CLI only: fail early if matplotlib is missing, and use the Agg backend
+    unless the user set MPLBACKEND.
+
+    :param callable fail: Called with a message if matplotlib is missing.
+    """
+    if not _has_matplotlib():
+        fail("--write-plots needs matplotlib (pip install matplotlib)")
+    os.environ.setdefault("MPLBACKEND", "Agg")
+
+
 def _fmt_float(value):
     """Format a float for the CSV outputs (``nan`` stays ``nan``)."""
     return f"{float(value):.6g}"
@@ -768,8 +784,10 @@ def planned_outputs(outdir, cfg):
         name for name, flag in OUTPUT_FILES.items()
         if flag is None or getattr(cfg, flag)
     ]
-    top = getattr(cfg, "top", None)
-    if getattr(cfg, "write_vmd", False) and top and not vs.vmd_readable(top):
+
+    path = vs.resolve_structure(cfg, getattr(cfg, "universe", None))
+    if getattr(cfg, "write_vmd", False) and (path is None
+                                             or not vs.vmd_readable(path)):
         names.append(vs.vmd_structure_name(VMD_SCRIPT_NAME))
     return [os.path.join(outdir, name) for name in names]
 
@@ -878,15 +896,3 @@ def resolve_workers(n):
         return max(1, len(os.sched_getaffinity(0)))
     except AttributeError:
         return max(1, os.cpu_count() or 1)
-
-
-def prepare_plotting(fail):
-    """
-    CLI only: fail early if matplotlib is missing, and use the Agg backend
-    unless the user set MPLBACKEND.
-
-    :param callable fail: Called with a message if matplotlib is missing.
-    """
-    if importlib.util.find_spec("matplotlib") is None:
-        fail("--write-plots needs matplotlib (pip install matplotlib)")
-    os.environ.setdefault("MPLBACKEND", "Agg")

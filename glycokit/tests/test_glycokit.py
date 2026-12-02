@@ -5,17 +5,39 @@ Inputs come from conftest.py options, e.g.
     pytest --glyco-structure=a.pdb
     pytest --glyco-structure=a.pdb --glyco-modes=default,v2
     pytest -n auto --dist loadgroup --glyco-order slow-first
+
+The analysis is the only expensive thing here, so it runs
+
+  * once per (structure, mode): the cached ``runner`` run, shared by
+    every test that checks the numbers;
+  * once per (structure, mode) on the LAST analysed frame: frame
+    slicing, CLI parity, -j parity and the get_blockers checks all ask
+    for that same frame, so they share one cache entry (_one_frame);
+  * once per session on one frame (``api_run``): the tests that check
+    the API rather than the numbers;
+  * once for the first trajectory (structure, mode): the in-memory
+    Universe check, which runner() cannot cache.
+
+Tests restricted to one combination skip (rather than parametrise down)
+so they stay in the (case, mode) xdist group and reuse its cached run.
+Tests that only read selections use the session-cached ``loaded``
+Universes instead of parsing the topology again.
+
+Fast inner loop:
+    pytest -m "not slow" --glyco-modes default
 """
 
 # pytest fixtures arrive as arguments, so these limits don't fit tests
 # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
 
+import contextlib
 import csv
 import hashlib
 import inspect
 import itertools
 import json
 import logging
+import math
 from collections import Counter
 from pathlib import Path
 
@@ -23,21 +45,105 @@ import numpy as np
 import pytest
 from MDAnalysis.coordinates.memory import MemoryReader
 
+from glycokit import cli
+from glycokit.config import RESIDUE_FRAMES_NAME
 from glycokit.glyco import GlycoAnalysis
 from glycokit.tests.glyco_cases import MODE_SPECS
 from glycokit.tests.sasa_probe import capture
 from glycokit.utils import _parser_defaults
 
 EXPECTED_FILES = (
-    "b_factors.pdb", "b_factors.npy", "frame_summary.csv",
+    "b_factors.pdb", "b_factors.npy", "frame_summary.csv", RESIDUE_FRAMES_NAME,
     "residue_summary.csv", "excluded_glycan_atoms.csv", "run_config.json",
 )
 EXCLUSION_REASONS = {"outside_distance_cutoff", "blocked_for_all_start_atoms"}
-COMPARED_CSVS = ("residue_summary.csv", "excluded_glycan_atoms.csv")
+#: files the CLI and the library must write byte for byte identically
+COMPARED_CSVS = (
+    "residue_summary.csv", "excluded_glycan_atoms.csv", "frame_summary.csv",
+    RESIDUE_FRAMES_NAME,
+)
 
 # blocking test each mode resolves to when --blocking is not given
 RESOLVED_BLOCKING = {"default": "vdw", "v1": "box", "v2": "cylinder"}
 BLOCKER_MODES = ("default", "default-cylinder", "v2")
+
+#: glycan residue names of LEGACY_PDB (from its file name)
+LEGACY_GLYCANS = "AMA BGL BMA"
+
+
+@pytest.fixture(name="cuda_device")
+def fixture_cuda_device():
+    """Skip at setup, not at import: the check loads cupy and the driver."""
+    from glycokit.utils import (
+        gpu_status,  # pylint: disable=import-outside-toplevel
+    )
+
+    status = gpu_status()
+    if not status[0]:
+        pytest.skip(f"no usable CUDA GPU: {status[1:] or ''}")
+
+
+@pytest.fixture(scope="session", name="_gpu_subset")
+def fixture_gpu_subset(glyco, _parsed_universe):
+    """A few glycan residues plus the protein around them.
+
+    small_universe is protein-only, so the glycan selection would be
+    empty and construction would fail with '0 atoms selected'.
+    """
+    gly = _parsed_universe.select_atoms(f"resname {LEGACY_GLYCANS}")
+    if not len(gly):
+        pytest.skip(f"LEGACY_PDB has no {LEGACY_GLYCANS} residues")
+    gly = gly.residues[:2].atoms
+    near = _parsed_universe.select_atoms(
+        "byres (protein and around 12 group gly)", gly=gly)
+    return glyco.mda.Merge(near, gly)
+
+
+@pytest.fixture(name="gpu_universe")
+def fixture_gpu_universe(_gpu_subset):
+    """Fresh copy per test; run() moves the trajectory."""
+    return _gpu_subset.copy()
+
+
+def _gpu_kwargs(blocking):
+    # explicit selections: the parser defaults are tuned for a whole PDB and
+    # may select nothing in a merged subset
+    return dict(
+        blocking=blocking, skip_sasa=True, prot_sel="protein",
+        gly_sel=f"resname {LEGACY_GLYCANS}", block_sel="protein",
+        outdir="unused")
+
+
+@pytest.mark.parametrize("blocking", ["vdw", "cylinder"])
+def test_gpu_matches_cpu(cuda_device, gpu_universe, blocking):
+    """The CUDA kernel classifies the same pairs as _visibility().
+
+    Compares the two implementations directly on one frame: both take
+    their cutoff pairs from the same CPU KD-tree, so only the blocking
+    test differs.  --skip-sasa removes the FreeSASA pass and makes every
+    residue a start residue, so more pairs reach the blocking test.
+    """
+    from glycokit import _gpu  # pylint: disable=import-outside-toplevel
+
+    a = GlycoAnalysis(gpu_universe, device="cpu", **_gpu_kwargs(blocking))
+    a.run(write=False)
+
+    start_idx = a.surface_start_indices(0)
+    mode, blk = a._mode, a._blocking  # pylint: disable=protected-access
+    cand_c, vis_c, nb_c, *_ = a._visibility(start_idx, mode, blk)  # pylint: disable=protected-access
+    cand_g, vis_g, nb_g, _mean = _gpu.GpuBlocking(a).visibility(
+        start_idx, mode, blk)
+
+    assert len(cand_c), "no candidate pairs: widen the shell in _gpu_subset"
+    if nb_c == 0:
+        pytest.skip(
+            "nothing is blocked in this subset, so only the shared CPU "
+            "cutoff-pair search was compared; widen the shell")
+
+    assert nb_g == nb_c
+    np.testing.assert_array_equal(cand_g, cand_c)
+    np.testing.assert_array_equal(vis_g, vis_c)
+
 
 # --------------------------------------------------------------------------
 # helpers: constant-memory file comparison
@@ -75,8 +181,8 @@ def assert_same_file(a, b, label=None):
         return
     diff = _first_difference(a, b)
     where = (
-        f"first difference at line {diff[0]}:\n  {a}: {diff[1]}\n  {b}: {diff[2]}"
-        if diff else "files differ only in line endings")
+        f"first difference at line {diff[0]}:\n  {a}: {diff[1]}\n"
+        f"  {b}: {diff[2]}" if diff else "files differ only in line endings")
     pytest.fail(
         f"{label}: files differ ({a.stat().st_size} vs {b.stat().st_size} "
         f"bytes); {where}", pytrace=False,
@@ -84,13 +190,49 @@ def assert_same_file(a, b, label=None):
 
 
 def iter_csv(path):
-    """Stream CSV rows instead of materialising the whole file."""
+    """Stream CSV rows as dicts instead of materialising the whole file."""
     with open(path, newline="", encoding="utf-8") as handle:
         yield from csv.DictReader(handle)
 
 
+@contextlib.contextmanager
+def open_csv(path):
+    """``(header, row iterator)`` of a CSV.
+
+    csv.reader with column indices is markedly faster than DictReader,
+    which matters for excluded_glycan_atoms.csv (up to one row per
+    residue and glycan atom), and it also keeps duplicate column names
+    apart, which residue_frames.csv can have.
+    """
+    with open(path, newline="", encoding="utf-8") as handle:
+        reader = csv.reader(handle)
+        yield next(reader, []), reader
+
+
+def pdb_bfactors(path):
+    """B-factor column of every ATOM/HETATM record, in file order.
+
+    Read directly instead of through MDAnalysis: parsing a topology of
+    tens of thousands of atoms costs seconds, and this also checks the
+    column formatting.
+    """
+    with open(path, encoding="utf-8") as handle:
+        return np.array(
+            [
+                float(line[60:66]) for line in handle
+                if line.startswith(("ATOM  ", "HETATM"))
+            ])
+
+
+def _approx_equal(got, expected, rel=1e-6):
+    """Compare a CSV float with a computed one; NaN equals NaN."""
+    if math.isnan(expected):
+        return math.isnan(got)
+    return got == pytest.approx(expected, rel=rel, abs=1e-9)
+
+
 # --------------------------------------------------------------------------
-# helpers: analysis results
+# helpers: fixtures
 # --------------------------------------------------------------------------
 
 
@@ -102,9 +244,81 @@ def fixture_first_case(pytestconfig):
     return pytestconfig.glyco_cases[0]
 
 
-def _make_analysis(glyco, glyco_params, case, universe=None, **overrides):
-    """GlycoAnalysis for ``case`` with the case parameters plus ``overrides``.
+@pytest.fixture(scope="session", name="first_combo")
+def fixture_first_combo(pytestconfig):
+    """first_combo(kind=None) -> the first (case id, mode) pytest generates.
+
+    Mirrors pytest_generate_tests (cases outer, modes inner) and honours
+    the per-case 'modes' restriction, so a test limited to one
+    combination is limited to one that actually exists.
     """
+
+    def get(kind=None):
+        for case in pytestconfig.glyco_cases:
+            if kind is not None and case.kind != kind:
+                continue
+            allowed = case.settings.get("modes")
+            for mode in pytestconfig.glyco_modes:
+                if allowed is None or mode in allowed:
+                    return case.id, mode
+        return None, None
+
+    return get
+
+
+@pytest.fixture(scope="session", name="loaded")
+def fixture_loaded(glyco):
+    """Session cache of parsed Universes, one per structure.
+
+    Parsing the topology is slow and several tests only read selections
+    from it.  Read-only: a test that calls run() or changes topology
+    attributes must load its own Universe.
+    """
+    cache = {}
+
+    def load(case):
+        key = (case.top, tuple(case.traj or ()))
+        if key not in cache:
+            cache[key] = glyco.load_universe(case.top, list(case.traj) or None)
+        return cache[key]
+
+    return load
+
+
+@pytest.fixture(scope="session", name="api_run")
+def fixture_api_run(glyco, glyco_params, first_case):
+    """One single-frame analysis shared by every API-level test.
+
+    These tests check behaviour that does not depend on the structure,
+    the mode or the number of frames, so none of them may trigger a run
+    of its own.  Its own Universe: run() moves the trajectory and fills
+    results, so the ``loaded`` cache must not be used.
+    """
+    analysis = _make_analysis(glyco, glyco_params, first_case)
+    analysis.run(frames=[0], write=False)
+    return analysis
+
+
+def _skip_unless_first(case, mode, combo, what):
+    """Skip outside the first (structure, mode).
+
+    `what` is plumbing that cannot depend on either, so checking it once
+    saves a whole analysis per remaining combination.
+    """
+    case_id, first_mode = combo
+    if case_id is None:
+        pytest.skip("no (structure, mode) combination configured")
+    if (case.id, mode) != (case_id, first_mode):
+        pytest.skip(f"{what} is checked once, for {case_id} / {first_mode}")
+
+
+# --------------------------------------------------------------------------
+# helpers: analysis results
+# --------------------------------------------------------------------------
+
+
+def _make_analysis(glyco, glyco_params, case, universe=None, **overrides):
+    """GlycoAnalysis for ``case`` with the case parameters plus ``overrides``."""
     if universe is None:
         universe = glyco.load_universe(case.top, list(case.traj) or None)
     return glyco.GlycoAnalysis(universe, **{**glyco_params(case), **overrides})
@@ -115,9 +329,25 @@ def _analyzed(analysis):
     return np.asarray(analysis.results.trajectory_frames)
 
 
-def ca_keys(analysis):
-    """(chain, resid+icode, resname) of every CA column, as the CSVs write them.
+def _one_frame(case, mode, runner):
+    """``(run, frames argument)`` of the cached one-frame run of ``case``.
+
+    Every test that needs a single frame asks for the LAST analysed one,
+    so they all share this cache entry instead of each paying for a run
+    of its own.  A single-frame input is its own answer; the frames
+    argument is returned because runner() keys "auto" and None
+    separately, so only the original argument is a cache hit.
     """
+    full = runner(case, mode)
+    analyzed = _analyzed(full.analysis)
+    if len(analyzed) == 1:
+        return full, "auto"
+    frames = [int(analyzed[-1])]
+    return runner(case, mode, frames=frames), frames
+
+
+def ca_keys(analysis):
+    """(chain, resid+icode, resname) of every CA column, as the CSVs write them."""
     return analysis.residue_identity()
 
 
@@ -146,6 +376,28 @@ def _last_analyzed(run):
     return len(analyzed) - 1, int(analyzed[-1])
 
 
+def _surface_mask(analysis):
+    """Per-frame mask of the surface CA columns, as _frame_statistics
+    builds it (NaN >= cutoff is False, so --skip-sasa needs its own
+    branch)."""
+    counts = np.asarray(analysis.all_counts)
+    if analysis.skip_sasa:
+        return np.ones_like(counts, dtype=bool)
+    return np.asarray(analysis.results.sasa) >= analysis.area_cutoff
+
+
+def _blocked_pair_count(analysis, blockers):
+    """Unique (start atom, glycan atom) pairs, as n_blocked_pairs counts
+    them.  Mirrors GlycoAnalysis._blocked_stats; keep the two in step."""
+    if len(blockers) == 0:
+        return 0
+    n_gly = len(analysis.gly_atoms)
+    key = (
+        blockers[:, 0].astype(np.int64) * n_gly +
+        blockers[:, 2].astype(np.int64))
+    return len(np.unique(key))
+
+
 def _assert_positive_radii(calls, label):
     bad = [
         (
@@ -153,7 +405,8 @@ def _assert_positive_radii(calls, label):
             a.get("name"), a["radius"],
         ) for c in calls for a in c["atoms"] if not a["radius"] > 0
     ]
-    assert not bad, f"{label}: zero/invalid radius passed to FreeSASA: {bad[:10]}"
+    assert not bad, (
+        f"{label}: zero/invalid radius passed to FreeSASA: {bad[:10]}")
 
 
 def _mode_cli_args(mode):
@@ -179,45 +432,48 @@ def test_parameters_are_declared():
     assert not stale, f"annotations that are not parser destinations: {stale}"
 
 
-def test_unknown_parameter_rejected(glyco, glyco_params, first_case):
+def test_unknown_parameter_rejected(glyco, glyco_params, first_case, loaded):
     """Typos in keyword arguments fail instead of being ignored."""
-    u = glyco.load_universe(first_case.top, list(first_case.traj) or None)
     with pytest.raises(TypeError, match="vdw_scale"):
-        glyco.GlycoAnalysis(u, **glyco_params(first_case), vdw_scal=0.8)
+        glyco.GlycoAnalysis(
+            loaded(first_case), **glyco_params(first_case), vdw_scal=0.8)
 
 
-def test_histograms_stored_once(glyco, glyco_params, first_case):
+def test_histograms_stored_once(api_run):
     """The histograms are stored in results and reused by every caller."""
-    analysis = _make_analysis(glyco, glyco_params, first_case)
-    analysis.run(frames=[0], write=False)
+    values, hist = api_run.residue_histograms()
+    again_values, again_hist = api_run.residue_histograms()
 
-    values, hist = analysis.residue_histograms()
-    again_values, again_hist = analysis.residue_histograms()
-
-    assert hist is again_hist is analysis.results.residue_histograms
-    assert values is again_values is analysis.results.count_values
-    assert hist.shape[0] == len(analysis.prot_atoms)
+    assert hist is again_hist is api_run.results.residue_histograms
+    assert values is again_values is api_run.results.count_values
+    assert hist.shape[0] == len(api_run.prot_atoms)
     assert not hist.flags.writeable
     assert not values.flags.writeable
 
 
-def test_histograms_before_run_raise(glyco, glyco_params, first_case):
+def test_histograms_before_run_raise(glyco, glyco_params, first_case, loaded):
     """residue_histograms() needs a finished run."""
-    analysis = _make_analysis(glyco, glyco_params, first_case)
+    analysis = _make_analysis(
+        glyco, glyco_params, first_case, universe=loaded(first_case))
     with pytest.raises(RuntimeError):
         analysis.residue_histograms()
 
 
-def test_invalid_selection_reports_value_error(glyco, glyco_params, first_case):
-    """An invalid selection is reported as ValueError, not an MDAnalysis error.
-    """
+def test_invalid_selection_reports_value_error(
+        glyco, glyco_params, first_case, loaded):
+    """An invalid selection is reported as ValueError, not an MDAnalysis error."""
     with pytest.raises(ValueError, match="invalid atom selection"):
         _make_analysis(
-            glyco, glyco_params, first_case, gly_sel="nosuchkeyword FOO")
+            glyco, glyco_params, first_case, universe=loaded(first_case),
+            gly_sel="nosuchkeyword FOO")
 
 
 def test_v1_without_record_types_warns(glyco, glyco_params, first_case):
-    """v1 blockers fall back to all records when record_type is missing."""
+    """v1 blockers fall back to all records when record_type is missing.
+
+    Loads its own Universe: it deletes a topology attribute, so the
+    session cache must not be used.
+    """
     u = glyco.load_universe(first_case.top, list(first_case.traj) or None)
     if hasattr(u.atoms, "record_types"):
         u.del_TopologyAttr("record_types")
@@ -232,7 +488,7 @@ def test_bad_trajectory_load_is_value_error(glyco, first_case, tmp_path):
 
     with pytest.raises(ValueError, match="could not load") as exc_info:
         # args is only used after a successful load, so None is enough here
-        glyco._run_job(  # pylint: disable=protected-access
+        cli._run_job(  # pylint: disable=protected-access
             None,
             first_case.top,
             [str(bad)],
@@ -245,7 +501,7 @@ def test_bad_trajectory_load_is_value_error(glyco, first_case, tmp_path):
 
 
 def test_bad_trajectory_load_cli_exit(
-        glyco, glyco_cli_args, first_case, tmp_path, capsys):
+        glyco_cli_args, first_case, tmp_path, capsys):
     """Through main(), an unreadable trajectory is a usage error (exit 2)."""
     bad = tmp_path / "bad.xtc"
     bad.write_bytes(b"not a trajectory")
@@ -256,7 +512,7 @@ def test_bad_trajectory_load_cli_exit(
     ]
     try:
         with pytest.raises(SystemExit) as exc_info:
-            glyco.main(argv)
+            cli.main(["run", *argv])
     finally:
         logging.captureWarnings(False)
     assert exc_info.value.code == 2
@@ -264,7 +520,7 @@ def test_bad_trajectory_load_cli_exit(
 
 
 # --------------------------------------------------------------------------
-# every input and mode
+# every input and mode: all of these share one cached run
 # --------------------------------------------------------------------------
 
 
@@ -298,26 +554,83 @@ def test_buried_residues_have_zero_count(case, mode, runner):
 
 
 def test_frame_summary(case, mode, runner):
+    """One row per analyzed frame, and its statistics match the counts."""
     r = runner(case, mode)
     a = r.analysis
     analyzed = _analyzed(a).tolist()
+    counts = np.asarray(a.all_counts)
+
+    # every per-frame statistic vectorised once, instead of a
+    # surface_start_indices() call per CSV row
+    surface = _surface_mask(a)
+    n_surface = surface.sum(axis=1)
+    total = counts.sum(axis=1)
+    nonzero = np.count_nonzero(counts, axis=1)
+    if counts.shape[1]:
+        mean = counts.mean(axis=1)
+        biggest = counts.max(axis=1)
+    else:
+        mean = np.full(len(counts), np.nan)
+        biggest = np.zeros(len(counts), dtype=np.int64)
+    with np.errstate(invalid="ignore"):
+        mean_surface = np.where(
+            n_surface > 0,
+            (counts * surface).sum(axis=1) / np.maximum(n_surface, 1), np.nan)
+
     n_rows = 0
     for k, row in enumerate(iter_csv(r.outdir / "frame_summary.csv")):
-        assert k < a.n_frames, f"frame_summary.csv has more than {a.n_frames} rows"
+        assert k < a.n_frames, (
+            f"frame_summary.csv has more than {a.n_frames} rows")
         assert int(row["analyzed_frame"]) == k
         assert int(row["trajectory_frame"]) == analyzed[k]
         assert int(row["n_surface_residues"]) == a.results.n_surface_residues[k]
+        assert int(row["n_counted_residues"]) == nonzero[k]
+        assert int(row["total_glycan_count"]) == total[k]
+        assert int(row["max_glycan_count"]) == biggest[k]
+        assert _approx_equal(float(row["mean_glycan_count"]), mean[k])
+        assert _approx_equal(
+            float(row["mean_surface_glycan_count"]), mean_surface[k])
 
-        # distinct residues among the surface start atoms of frame k
-        start_idx = a.surface_start_indices(k)
-        expected = len(np.unique(a.start_atoms.resindices[start_idx]))
-        assert a.results.n_surface_residues[k] == expected
+        # provenance: one -b/--traj file per run_index, local frame in range
+        assert int(row["run_index"]) >= 0
+        assert int(row["frame_in_run"]) >= 0
 
         n_blocked = int(row["n_blocked_pairs"])
         mean_d = float(row["mean_blocked_distance"])
         assert n_blocked >= 0
         assert np.isnan(mean_d) == (n_blocked == 0)
         n_rows += 1
+    assert n_rows == a.n_frames
+
+    # the surface count itself: distinct residues among the surface start
+    # atoms, checked outside the CSV loop
+    for k in range(a.n_frames):
+        start_idx = a.surface_start_indices(k)
+        expected = len(np.unique(a.start_atoms.resindices[start_idx]))
+        assert a.results.n_surface_residues[k] == expected
+
+
+def test_residue_frames_matches_counts(case, mode, runner):
+    """residue_frames.csv is the whole glycan_counts array."""
+    r = runner(case, mode)
+    a = r.analysis
+    analyzed = _analyzed(a).tolist()
+    counts = np.asarray(a.all_counts)
+    labels = [
+        f"{chain}:{resname}{resid}"
+        for chain, resid, resname in a.residue_identity()
+    ]
+
+    with open_csv(r.outdir / RESIDUE_FRAMES_NAME) as (header, rows):
+        assert header[:3] == ["analyzed_frame", "trajectory_frame", "time"]
+        assert header[3:] == labels
+        n_rows = 0
+        for k, row in enumerate(rows):
+            assert int(row[0]) == k
+            assert int(row[1]) == analyzed[k]
+            got = np.array([int(v) for v in row[3:]], dtype=np.int64)
+            np.testing.assert_array_equal(got, counts[k], err_msg=f"frame {k}")
+            n_rows += 1
     assert n_rows == a.n_frames
 
 
@@ -352,6 +665,14 @@ def test_residue_summary_matches_counts(case, mode, runner):
 
 
 def test_excluded_atoms_consistent(case, mode, runner, glyco):
+    """One row per glycan atom missing from each residue's visibility union.
+
+    The table holds up to n_residues x n_glycan_atoms rows, so it is
+    streamed with csv.reader.  Rows are written residue by residue, so
+    duplicates are detected within the current residue only, which keeps
+    memory at O(n_glycan_atoms) instead of O(rows); the per-row
+    assertions are collected and reported once.
+    """
     r = runner(case, mode)
     a = r.analysis
     keys = unique_ca_keys(a)
@@ -362,29 +683,63 @@ def test_excluded_atoms_consistent(case, mode, runner, glyco):
     }
     serials = {str(s) for s in glyco.pdb_atom_ids(a.gly_atoms)}
 
-    per_residue, seen_in_residue = Counter(), {}
-    for row in iter_csv(r.outdir / "excluded_glycan_atoms.csv"):
-        key = (row["chain"], row["resid"])
-        assert int(row["glycan_count"]) == count_of[key], key
-        assert row["reason"] in EXCLUSION_REASONS, row["reason"]
-        serial = row["glycan_atom_serial"]
-        assert serial in serials, serial
-        seen = seen_in_residue.setdefault(key, set())
-        assert serial not in seen, f"duplicate row {key} {serial}"
-        seen.add(serial)
-        per_residue[key] += 1
+    per_residue = Counter()
+    finished = set()
+    current, seen = None, set()
+    bad_reason, bad_serial, bad_count = set(), set(), set()
+    unknown_residue, split_residue, duplicate = set(), set(), set()
 
-    for key, n_rows in per_residue.items():
-        assert n_rows == n_gly - count_of[key], key
+    with open_csv(r.outdir / "excluded_glycan_atoms.csv") as (header, rows):
+        i_chain = header.index("chain")
+        i_resid = header.index("resid")
+        i_count = header.index("glycan_count")
+        i_serial = header.index("glycan_atom_serial")
+        i_reason = header.index("reason")
+        for row in rows:
+            key = (row[i_chain], row[i_resid])
+            if key != current:
+                if current is not None:
+                    finished.add(current)
+                if key in finished:
+                    split_residue.add(key)
+                current, seen = key, set()
+                if key not in count_of:
+                    unknown_residue.add(key)
+                elif int(row[i_count]) != count_of[key]:
+                    bad_count.add(key)
+            serial = row[i_serial]
+            if serial in seen:
+                duplicate.add((key, serial))
+            seen.add(serial)
+            if row[i_reason] not in EXCLUSION_REASONS:
+                bad_reason.add(row[i_reason])
+            if serial not in serials:
+                bad_serial.add(serial)
+            per_residue[key] += 1
+
+    assert not bad_reason, f"unknown reason(s): {sorted(bad_reason)[:10]}"
+    assert not bad_serial, f"unknown glycan serial(s): {sorted(bad_serial)[:10]}"
+    assert not unknown_residue, (
+        f"unknown residue(s): {sorted(unknown_residue)[:10]}")
+    assert not bad_count, f"glycan_count mismatch: {sorted(bad_count)[:10]}"
+    assert not duplicate, f"duplicate rows: {sorted(duplicate)[:10]}"
+    assert not split_residue, (
+        f"non-contiguous residue rows: {sorted(split_residue)[:10]}")
+
+    wrong = {
+        key: n
+        for key, n in per_residue.items() if n != n_gly - count_of[key]
+    }
+    assert not wrong, f"wrong number of excluded atoms: {sorted(wrong)[:10]}"
     assert set(per_residue) == {k for k, n in count_of.items() if 0 < n < n_gly}
     assert not [w for w in r.warnings if "union size" in w]
 
 
-def test_case_selections(case, case_settings, glyco):
+def test_case_selections(case, case_settings, loaded):
     """Per-structure selections select atoms; legacy glycan names select the
     same atoms."""
     s = case_settings(case)
-    u = glyco.load_universe(case.top, list(case.traj) or None)
+    u = loaded(case)  # read-only: no analysis needed
     glycans = u.select_atoms(s["gs"])
     assert len(glycans), f"{case.id}: gs {s['gs']!r} selects no atoms"
     assert len(u.select_atoms(f"({s['ps']}) and name CA")), (
@@ -398,16 +753,22 @@ def test_case_selections(case, case_settings, glyco):
     legacy_atoms = u.select_atoms("resname " + " ".join(legacy))
     assert set(legacy_atoms.indices) == set(glycans.indices), (
         f"{case.id}: gs {s['gs']!r} selects {len(glycans)} atoms "
-        f"({sorted(set(glycans.resnames))}), but legacy names {list(legacy)} select "
-        f"{len(legacy_atoms)}; glycokit and the legacy tools would see different glycans"
-    )
+        f"({sorted(set(glycans.resnames))}), but legacy names {list(legacy)} "
+        f"select {len(legacy_atoms)}; glycokit and the legacy tools would see "
+        f"different glycans")
 
 
+@pytest.mark.slow
 def test_cli_matches_library(
         case, mode, runner, glyco, glyco_cli_args, pytestconfig, tmp_path):
-    """The CLI writes the same results as the library; FreeSASA gets valid
-    radii."""
-    r = runner(case, mode)  # cached library run
+    """The CLI writes the same results as the library; FreeSASA gets valid radii.
+
+    Compares one frame: this is argument wiring and output writing, not
+    frame arithmetic (test_frame_summary and test_residue_frames_*
+    cover the multi-frame tables), and the library side is the run the
+    frame-slicing tests already cached.
+    """
+    r, _ = _one_frame(case, mode, runner)
 
     cli_dir = tmp_path / "cli"
     argv = ["-a", case.top]
@@ -422,42 +783,58 @@ def test_cli_matches_library(
         argv += ["--frames", *map(str, r.frames)]
     try:
         with capture(tmp_path / "radii_cli.json", require_calls=True) as probe:
-            assert glyco.main(argv) == 0
+            assert cli.main(["run", *argv]) == 0
     finally:
         logging.captureWarnings(False)
 
     _assert_positive_radii(probe["calls"], "CLI")
-    for name in (*COMPARED_CSVS, "frame_summary.csv"):
+    for name in COMPARED_CSVS:
         assert_same_file(
             r.outdir / name, cli_dir / name, f"CLI vs library: {name}")
     np.testing.assert_array_equal(
         np.load(cli_dir / "b_factors.npy"), r.analysis.all_counts, strict=True)
 
 
-def test_bfactors_pdb_per_residue(case, mode, runner, glyco):
-    """Every atom of a residue has the same B-factor; glycan atoms have 0."""
+def test_bfactors_pdb_per_residue(case, mode, runner):
+    """Every atom of a residue has the same B-factor; other atoms have 0.
+
+    Compares the whole column at once instead of looping over residues,
+    and reads the column directly instead of re-parsing the PDB with
+    MDAnalysis.
+    """
     r = runner(case, mode)
     a = r.analysis
-    u = glyco.mda.Universe(str(r.outdir / "b_factors.pdb"))
     k = -1 if a.bfactor_frame is None else a.bfactor_frame
-    expected = dict(
-        zip(a.prot_atoms.resindices.tolist(), a.all_counts[k].tolist()))
-    for res in u.residues:
-        values = set(res.atoms.tempfactors.round(2).tolist())
-        assert len(values) == 1, f"{res}: several B-factors {sorted(values)}"
-        assert values.pop() == pytest.approx(
-            expected.get(res.resindex, 0), abs=0.01), (res)
+
+    per_residue = np.zeros(len(a.u.residues))
+    per_residue[a.prot_atoms.resindices] = np.asarray(a.all_counts)[k]
+    expected = per_residue[a.u.atoms.resindices]
+    if expected.max(initial=0) > 999.99:
+        pytest.skip("counts exceed the PDB B-factor column width (999.99)")
+
+    got = pdb_bfactors(r.outdir / "b_factors.pdb")
+    assert got.shape == expected.shape, (
+        f"b_factors.pdb has {got.size} atom records, the Universe has "
+        f"{expected.size} atoms")
+    bad = np.flatnonzero(np.abs(got - expected) > 0.01)
+    assert not bad.size, (
+        f"{bad.size} atom(s) have the wrong B-factor, first at index "
+        f"{bad[0]}: {got[bad[0]]} != {expected[bad[0]]}")
 
 
 @pytest.mark.slow
 def test_n_workers_serial_equals_parallel(case, mode, runner, pytestconfig):
     """-j only changes how work is split (KD-tree threads, or v1 box processes).
+
+    One frame is enough, because the split is per frame: whichever of
+    1 / n is the session value is the cached single-frame run, so this
+    costs exactly one extra run.
     """
+    _, frames = _one_frame(case, mode, runner)
     n = pytestconfig.glyco_n_workers
     n = 2 if n == 1 else n
-    serial = runner(case, mode, n_workers=1)
-    parallel = runner(
-        case, mode, n_workers=n)  # cached if n is the session value
+    serial = runner(case, mode, frames=frames, n_workers=1)
+    parallel = runner(case, mode, frames=frames, n_workers=n)
     for name in ("glycan_counts", "n_blocked_pairs", "mean_blocked_distance"):
         np.testing.assert_array_equal(
             getattr(serial.analysis.results, name),
@@ -484,19 +861,35 @@ def test_get_blockers_rejects_box_test(case, mode, runner):
 
 @pytest.mark.glyco_kind("trajectory")
 def test_frame_slicing_consistent(case, mode, runner):
+    """Slicing to one frame gives that frame's results.
+
+    Uses the last analysed frame, so an off-by-one in the frame mapping
+    cannot pass, and so the single-frame run is the cache entry the CLI,
+    -j and get_blockers tests reuse.
+    """
     full = runner(case, mode)
-    k, frame = _last_analyzed(full)
-    single = runner(case, mode, frames=[frame])
+    k, _ = _last_analyzed(full)
+    single, _ = _one_frame(case, mode, runner)
     np.testing.assert_array_equal(
         single.analysis.all_counts[0], full.analysis.all_counts[k])
     np.testing.assert_allclose(
         single.analysis.residue_areas[0], full.analysis.residue_areas[k])
 
 
+@pytest.mark.slow
 @pytest.mark.glyco_kind("trajectory")
-def test_trajectory_frame_equals_single_structure(case, mode, runner, glyco):
-    """Frame k of the trajectory == the same coordinates as a 1-frame Universe.
+def test_trajectory_frame_equals_single_structure(
+        case, mode, runner, glyco, first_combo):
+    """A frame of the trajectory == a 1-frame Universe of the same coordinates.
+
+    Checks that nothing depends on reader state, which does not depend
+    on the structure or the mode, so it runs once: runner() cannot cache
+    a run that is given its own Universe, so every combination would be
+    a full extra analysis.  The per-mode frame arithmetic is covered by
+    test_frame_slicing_consistent.
     """
+    _skip_unless_first(
+        case, mode, first_combo("trajectory"), "in-memory Universe parity")
     full = runner(case, mode)
     k, frame = _last_analyzed(full)
     u = glyco.load_universe(case.top, list(case.traj))
@@ -519,6 +912,8 @@ def test_get_blockers_ignores_trajectory_position(case, mode, runner):
     After run(), moving the trajectory must not change get_blockers(): SASA and
     coordinates both come from the requested analyzed frame, and the
     trajectory position is restored.
+
+    Also covers get_blockers(start_idx=...), which bypasses the run cache.
     """
     r = runner(case, mode)
     a = r.analysis
@@ -533,13 +928,13 @@ def test_get_blockers_ignores_trajectory_position(case, mode, runner):
         cached = a.get_blockers()  # default options: cache path
         assert traj.frame == other, "get_blockers() moved the trajectory"
         explicit = a.get_blockers(start_idx=a.surface_start_indices(k_last))
-        assert traj.frame == other, "get_blockers(start_idx=...) moved the trajectory"
+        assert traj.frame == other, (
+            "get_blockers(start_idx=...) moved the trajectory")
     finally:
-        traj[old]  # pylint: disable=pointless-statement  # runner results are shared
+        traj[old]  # pylint: disable=pointless-statement  # results are shared
 
     for label, (blockers, dists) in (("cached path", cached),
-                                     ("explicit start_idx", explicit),
-                                     ):
+                                     ("explicit start_idx", explicit)):
         np.testing.assert_array_equal(blockers, expected[0], err_msg=label)
         np.testing.assert_array_equal(dists, expected[1], err_msg=label)
     if len(expected[0]) == 0:
@@ -550,19 +945,36 @@ def test_get_blockers_ignores_trajectory_position(case, mode, runner):
 
 @pytest.mark.glyco_kind("trajectory")
 @pytest.mark.glyco_modes(*BLOCKER_MODES)
-def test_get_blockers_frame_index_matches_single_frame_run(case, mode, runner):
-    """get_blockers(frame_index=0) of the full run == the same frame analyzed
-    alone."""
+def test_get_blockers_frame_index(case, mode, runner):
+    """
+    get_blockers(frame_index=...) of the full run.
+
+    The cached frame (--bfactor-frame, i.e. the last) must equal the same
+    frame analysed alone; that run is the one test_frame_slicing_consistent
+    already paid for.  An uncached frame is recomputed, and its blocked
+    pairs must agree with the statistics the run stored for it.
+    """
     full = runner(case, mode)
     _last_analyzed(full)  # skips with < 2 frames
-    first = int(_analyzed(full.analysis)[0])
-    single = runner(case, mode, frames=[first])
+    a = full.analysis
+    single, _ = _one_frame(case, mode, runner)
 
-    got_b, got_d = full.analysis.get_blockers(
-        frame_index=0)  # recomputed (not cached)
-    exp_b, exp_d = single.analysis.get_blockers()  # cached (only frame)
+    got_b, got_d = a.get_blockers(frame_index=-1)  # cache path
+    exp_b, exp_d = single.analysis.get_blockers()
     np.testing.assert_array_equal(got_b, exp_b)
     np.testing.assert_array_equal(got_d, exp_d)
+
+    # frame 0 is not the cached frame, so this takes the recompute path
+    first_b, first_d = a.get_blockers(frame_index=0)
+    if getattr(a, "_device", "cpu") == "cpu":  # GPU frames store GPU results
+        assert _blocked_pair_count(a, first_b) == a.results.n_blocked_pairs[0]
+        if len(first_b):
+            assert np.all(first_d < a.distance_cutoff)
+
+
+# --------------------------------------------------------------------------
+# device
+# --------------------------------------------------------------------------
 
 
 def _gpu_ok():
@@ -574,19 +986,59 @@ def _gpu_ok():
 
 gpu = pytest.mark.skipif(not _gpu_ok(), reason="no usable CUDA GPU")
 
-
-@gpu
-@pytest.mark.parametrize("blocking", ["vdw", "cylinder"])
-def test_gpu_matches_cpu(universe, blocking):
-    kw = dict(blocking=blocking, outdir="unused")
-    c = GlycoAnalysis(universe, device="cpu", **kw).run(write=False)
-    g = GlycoAnalysis(universe.copy(), device="gpu", **kw).run(write=False)
-    np.testing.assert_array_equal(
-        c.results.glycan_counts, g.results.glycan_counts)
-    np.testing.assert_array_equal(
-        c.results.n_blocked_pairs, g.results.n_blocked_pairs)
+#: glycan residue names of LEGACY_PDB (from its file name)
+LEGACY_GLYCANS = "AMA BGL BMA"
 
 
 def test_device_gpu_rejected_for_v1(universe):
     with pytest.raises(ValueError, match="only supported with --mode default"):
         GlycoAnalysis(universe, mode="v1", device="gpu", outdir="unused")
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_prepare_runs_freesasa_exactly_once(
+        universe, tmp_path, verbose, monkeypatch):
+    """FreeSASA runs once in _prepare, whatever -v does.
+
+    The stub returns zero areas of the right shape instead of calling
+    the real FreeSASA: this test counts calls, and zero areas leave no
+    surface residues, so the rest of the run costs almost nothing.  The
+    real FreeSASA path is covered by every runner() test.
+    """
+    calls = []
+
+    def counting(self):
+        calls.append(getattr(self, "_frame_index", 0))
+        return np.zeros((self.n_frames, self._n_res_rows))
+
+    monkeypatch.setattr(GlycoAnalysis, "_run_freesasa", counting)
+    analysis = GlycoAnalysis(universe, outdir=str(tmp_path)).run(
+        frames=[0], write=False, verbose=verbose)
+    assert len(calls) == 1
+    if analysis.area_cutoff > 0:  # zero areas: nothing is a surface residue
+        assert np.all(analysis.results.n_surface_residues == 0)
+
+
+def test_single_frame_uses_gpu(cuda_device, gpu_universe, monkeypatch):
+    """_single_frame runs non-output frames on the GPU, with equal results."""
+    from glycokit import _gpu  # pylint: disable=import-outside-toplevel
+
+    xyz = gpu_universe.atoms.positions.copy()
+    gpu_universe.load_new(np.stack([xyz, xyz]), format=MemoryReader)
+
+    calls = []
+    original = _gpu.GpuBlocking.visibility
+
+    def counting(self, *args, **kwargs):
+        calls.append(0)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(_gpu.GpuBlocking, "visibility", counting)
+    a = GlycoAnalysis(gpu_universe, device="gpu", **_gpu_kwargs("vdw"))
+    a.run(write=False)
+
+    assert len(calls) == 1, (
+        "the GPU kernel never ran; _single_frame computes the "
+        "--bfactor-frame frame on the CPU, and that is the last frame")
+    counts = np.asarray(a.results.glycan_counts)
+    np.testing.assert_array_equal(counts[0], counts[1])

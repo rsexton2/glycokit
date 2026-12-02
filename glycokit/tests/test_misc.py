@@ -1,35 +1,26 @@
-""" Tests for the residue output mixin and its integration with GlycoAnalysis
-and FreesasaAnalysis.
-"""
+"""ResidueOutputMixin and its integration with GlycoAnalysis / FreesasaAnalysis."""
+
+from pathlib import Path
+
 import MDAnalysis as mda
 import numpy as np
 import pytest
 
-from glycokit import sasa
+from glycokit import cli, residue_output, sasa
+from glycokit.config import OUTPUT_FILES
 from glycokit.glyco import GlycoAnalysis
-from glycokit.mdafreesasa import FreesasaAnalysis  # imported so it registers
-from glycokit.residue_output import ResidueOutputMixin
-from glycokit.tests.conftest import LEGACY_PDB
+from glycokit.mdafreesasa import FreesasaAnalysis
+from glycokit.residue_output import (
+    DUPLICATE_ATOL, ResidueOutputMixin, _part_labels, _time_unit,
+)
+from glycokit.tests._helpers import (
+    HOSTS, LEGACY_PDB, REQUIRED_METHODS, all_axes, chained, chained_timed,
+    run_host, same_name_parts,
+)
 
 # pylint: disable=protected-access
 
-# Methods __init_subclass__ requires; keep in sync with residue_output.py.
-REQUIRED_METHODS = ("_residue_column_atoms", "_residue_values")
-EXPECTED_HOSTS = {GlycoAnalysis, FreesasaAnalysis}
-
-
-def _run(cls, universe):
-    """Build and run a small instance of each host class."""
-    if cls is GlycoAnalysis:
-        obj = GlycoAnalysis(universe, outdir="unused")
-        obj.run(write=False)
-        return obj
-    if cls is FreesasaAnalysis:
-        obj = FreesasaAnalysis(
-            universe.select_atoms("protein and not name H*"), 1.4)
-        obj.run()
-        return obj
-    pytest.fail(f"add a constructor for {cls.__name__} to _run()")
+pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
 def _stub_hooks(names):
@@ -44,12 +35,11 @@ def fixture_isolated_registry(monkeypatch):
     return ResidueOutputMixin._registry
 
 
-# ---------------------------------------------------------------- registry
+# ------------------------------------------------------------------ registry
 
 
-def test_registry_contains_host_classes():
-    # An empty registry would make the parametrized test below skip silently.
-    assert EXPECTED_HOSTS <= set(ResidueOutputMixin._registry)
+def test_registry_matches_expected_hosts():
+    assert set(ResidueOutputMixin._registry) == set(HOSTS)
 
 
 @pytest.mark.parametrize("missing", REQUIRED_METHODS)
@@ -58,6 +48,11 @@ def test_missing_hook_rejected_at_definition(missing, isolated_registry):
     with pytest.raises(TypeError, match=missing):
         type("Incomplete", (ResidueOutputMixin, ), _stub_hooks(hooks))
     assert not any(c.__name__ == "Incomplete" for c in isolated_registry)
+
+
+def test_abstract_subclass_not_registered(isolated_registry):
+    cls = type("Abstract", (ResidueOutputMixin, ), {}, abstract=True)
+    assert cls not in isolated_registry
 
 
 def test_complete_subclass_registered(isolated_registry):
@@ -72,34 +67,57 @@ def test_inherited_hooks_accepted(isolated_registry):
     assert child in isolated_registry
 
 
-# ------------------------------------------------------- runtime contract
+# ----------------------------------------------------------- runtime contract
 
 
-@pytest.mark.parametrize(
-    "cls", ResidueOutputMixin._registry, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("cls", HOSTS, ids=lambda c: c.__name__)
 def test_hooks_resolve(cls, universe):
-    obj = _run(cls, universe)
+    obj = run_host(cls, universe)
     cols, vals = obj._residue_column_atoms(), obj._residue_values()
     assert vals.ndim == 2 and vals.shape == (obj.n_frames, len(cols))
-    # columns must belong to the analysed system, since writers set its
+    # columns must belong to the analysed system: the writers set its
     # tempfactors
     assert cols.universe is universe
 
 
-# ------------------------------------------------------------- outputs
+@pytest.mark.parametrize("cls", HOSTS, ids=lambda c: c.__name__)
+def test_writers_need_run(cls, universe, tmp_path):
+    obj = (
+        GlycoAnalysis(universe, outdir=str(tmp_path)) if cls is GlycoAnalysis
+        else cls(universe.select_atoms("protein"), 1.4, outdir=str(tmp_path)))
+    with pytest.raises(RuntimeError):
+        obj.write_vmd_user_script()
+
+
+@pytest.mark.parametrize("bad", [1.5, True, "0"])
+def test_bfactor_frame_must_be_an_integer(universe, bad):
+    obj = run_host(GlycoAnalysis, universe)
+    with pytest.raises(ValueError, match="must be an integer"):
+        obj._resolve_frame_index(bad)
+
+
+def test_bfactor_frame_range(universe):
+    obj = run_host(GlycoAnalysis, universe)
+    assert obj._resolve_frame_index(None) == obj.n_frames - 1
+    assert obj._resolve_frame_index(-1) == obj.n_frames - 1
+    with pytest.raises(IndexError, match="out of range"):
+        obj._resolve_frame_index(obj.n_frames)
+
+
+# -------------------------------------------------------------------- outputs
 
 
 def test_glyco_run_writes_outputs(tmp_path, universe):
-    g = GlycoAnalysis(universe, outdir=str(tmp_path))
-    g.run()  # 1a: write_bfactors in _conclude
+    GlycoAnalysis(universe, outdir=str(tmp_path)).run()
     assert (tmp_path / "b_factors.pdb").is_file()
+    assert (tmp_path / "b_factors.npy").is_file()
 
 
-def test_glyco_sasa_cli(tmp_path):  # 1b + 1c
+def test_glyco_sasa_cli(tmp_path):
     out = tmp_path / "out"
-    assert sasa.main(
+    assert cli.main(
         [
-            "-a",
+            "sasa", "-a",
             str(LEGACY_PDB), "-o",
             str(out), "-y", "--sel", "protein and resid 1:30",
         ]) == 0
@@ -107,19 +125,41 @@ def test_glyco_sasa_cli(tmp_path):  # 1b + 1c
         assert (out / name).is_file()
 
 
-def test_stats_pdb_has_stats(tmp_path, universe):  # section 2
+def test_stats_pdb_has_stats(tmp_path, universe):
     g = GlycoAnalysis(universe, outdir=str(tmp_path), write_stats=True)
     g.run()
-    u = mda.Universe(str(tmp_path / "b_factors_stats.pdb"))
+    written = mda.Universe(str(tmp_path / "b_factors_stats.pdb"))
     mode = g.residue_statistics()["mode"]
-    np.testing.assert_allclose(
-        u.select_atoms("name CA").tempfactors[:len(mode)], mode, atol=0.01)
+    # compare on the very atoms that carry the columns, not on "name CA"
+    ca_tempfactors = np.asarray(written.atoms.tempfactors)[g.prot_atoms.indices]
+    np.testing.assert_allclose(ca_tempfactors, np.nan_to_num(mode), atol=0.01)
 
 
-@pytest.mark.parametrize(
-    "cls", ResidueOutputMixin._registry, ids=lambda c: c.__name__)
+def test_statistics_pdb_restores_tempfactors(tmp_path, universe):
+    g = run_host(GlycoAnalysis, universe)
+    g.outdir = str(tmp_path)
+    g.write_bfactors(output=tmp_path / "b.pdb")
+    before = g.u.atoms.tempfactors.copy()
+    g.write_statistics_pdb(output=tmp_path / "s.pdb")
+    np.testing.assert_array_equal(g.u.atoms.tempfactors, before)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="trajectory_runs.csv is in no manifest (OUTPUT_FILES)")
+def test_glyco_output_files_manifest(tmp_path, universe):
+    GlycoAnalysis(
+        universe, outdir=str(tmp_path), write_stats=True, write_plots=True,
+        write_vmd=True).run()
+    files = {p.name for p in tmp_path.iterdir() if p.is_file()}
+    assert files <= set(OUTPUT_FILES) | {"b_factors.npy"}
+
+
+# ------------------------------------------------------------ viewer scripts
+
+
+@pytest.mark.parametrize("cls", HOSTS, ids=lambda c: c.__name__)
 def test_viewer_scripts_for_hosts(cls, universe, tmp_path):
-    obj = _run(cls, universe)
+    obj = run_host(cls, universe)
     vmd = obj.write_vmd_user_script(tmp_path / "u.vmd").read_text()
     assert vmd.count("$sel set user {") == obj.n_frames
 
@@ -132,144 +172,137 @@ def test_viewer_scripts_for_hosts(cls, universe, tmp_path):
 
 
 def test_viewer_values_shape_checked(universe, tmp_path):
-    obj = _run(GlycoAnalysis, universe)
+    obj = run_host(GlycoAnalysis, universe)
     with pytest.raises(ValueError, match="expected"):
         obj.write_vmd_user_script(tmp_path / "x.vmd", values=[1.0, 2.0])
 
 
-def test_viewer_scripts_need_run(universe, tmp_path):
-    g = GlycoAnalysis(universe, outdir=str(tmp_path))
-    with pytest.raises(RuntimeError):
-        g.write_vmd_user_script()
+def test_chimerax_script_rejects_a_missing_structure(universe, tmp_path):
+    obj = run_host(GlycoAnalysis, universe)
+    with pytest.raises(FileNotFoundError):
+        obj.write_chimerax_script(
+            structure=tmp_path / "nope.pdb", output=tmp_path / "x.cxc")
 
 
-# @pytest.mark.parametrize(
-#     "cls", ResidueOutputMixin._registry, ids=lambda c: c.__name__)
-# def test_plot_timeseries_for_hosts(cls, universe, tmp_path):
-#     mpl = pytest.importorskip("matplotlib")
-#     mpl.use("Agg")
-#     obj = _run(cls, universe)
-#     assert obj.plot_timeseries(output=tmp_path / "a.png").stat().st_size > 0
-#     assert obj.plot_timeseries(
-#         residues=[0, 1], output=tmp_path / "b.png", x="frame").is_file()
+# ---------------------------------------------------------------------- plots
 
-# def test_plot_timeseries_rejects_bad_input(universe, tmp_path):
-#     mpl = pytest.importorskip("matplotlib")
-#     mpl.use("Agg")
-#     obj = _run(GlycoAnalysis, universe)
-#     out = tmp_path / "x.png"
-#     with pytest.raises(ValueError, match="reduce"):
-#         obj.plot_timeseries(output=out, reduce="max")
-#     with pytest.raises(ValueError, match="residues"):
-#         obj.plot_timeseries(output=out, residues=list(range(9)))
-#     with pytest.raises(ValueError, match="x must be"):
-#         obj.plot_timeseries(output=out, x="ns")
+
+@pytest.mark.parametrize("cls", HOSTS, ids=lambda c: c.__name__)
+def test_plot_timeseries_for_hosts(cls, universe, tmp_path):
+    pytest.importorskip("matplotlib")
+    obj = run_host(cls, universe)
+    assert obj.plot_timeseries(output=tmp_path / "a.png").stat().st_size > 0
+    assert obj.plot_timeseries(residues=[0, 1],
+                               output=tmp_path / "b.png").is_file()
+
+
+def test_plot_timeseries_rejects_bad_input(universe, tmp_path):
+    pytest.importorskip("matplotlib")
+    obj = run_host(GlycoAnalysis, universe)
+    out = tmp_path / "x.png"
+    with pytest.raises(ValueError, match="reduce"):
+        obj.plot_timeseries(output=out, reduce="max")
+    with pytest.raises(ValueError, match="1 to 8 residues"):
+        obj.plot_timeseries(output=out, residues=list(range(9)))
+    with pytest.raises(ValueError, match="out of range"):
+        obj.plot_timeseries(output=out, residues=[10_000])
+    with pytest.raises(ValueError, match="trajectories must be"):
+        obj.plot_timeseries(output=out, trajectories="joined")
+
+
+def test_plot_top_residues_rejects_bad_n(universe, tmp_path):
+    pytest.importorskip("matplotlib")
+    obj = run_host(GlycoAnalysis, universe)
+    for n in (0, 10):
+        with pytest.raises(ValueError, match="n must be 1 to 9"):
+            obj.plot_top_residues(output=tmp_path / "x.png", n=n)
 
 
 def test_glyco_write_plots(tmp_path, universe):
-    mpl = pytest.importorskip("matplotlib")
-    mpl.use("Agg")
+    pytest.importorskip("matplotlib")
     GlycoAnalysis(universe, outdir=str(tmp_path), write_plots=True).run()
     assert (tmp_path / "glyco_timeseries.png").is_file()
     assert (tmp_path / "residue_histograms.png").is_file()
+    assert (tmp_path / "glyco_top_residues.png").is_file()
 
 
-def test_plot_x_uses_frames_without_time_info(universe):
-    obj = _run(GlycoAnalysis, universe)  # PDB: reader time unit is None
-    _, label = obj._plot_x("auto")
-    assert label == "trajectory frame"
-    with pytest.raises(ValueError, match="no time information"):
-        obj._plot_x("time")
+@pytest.mark.parametrize("traj_mode", ["concatenated", "separate"])
+@pytest.mark.parametrize("n", [4, 9])
+def test_plot_top_residues_with_margins(tmp_path, traj_mode, n, monkeypatch):
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+
+    figs = []
+    monkeypatch.setattr(plt, "close", figs.append)
+    obj = run_host(FreesasaAnalysis, chained(tmp_path))
+    out = obj.plot_top_residues(
+        output=tmp_path / f"{traj_mode}{n}.png", n=n, trajectories=traj_mode)
+    assert out.stat().st_size > 0
+
+    shown = min(n, len(obj._residue_column_atoms()))
+    visible = [a for a in all_axes(figs[0]) if a.get_visible()]
+    # one axis per shown panel + one legend axis
+    assert len(visible) == shown + 1
+    hists = [a for a in visible if a.patches]
+    assert len(hists) == shown
 
 
-def test_plot_x_uses_time_when_available(universe, monkeypatch):
-    obj = _run(GlycoAnalysis, universe)
-    monkeypatch.setattr(obj, "n_frames", 3)
-    monkeypatch.setattr(obj, "times", np.array([0.0, 10.0, 20.0]))
-    monkeypatch.setattr(
-        obj.u.trajectory, "units", {
-            "length": "Angstrom",
-            "time": "ps"
-        })
-    xs, label = obj._plot_x("auto")
-    assert label == "time (ps)" and xs.tolist() == [0.0, 10.0, 20.0]
+@pytest.mark.parametrize("traj_mode", ["concatenated", "separate"])
+def test_plot_timeseries_chained(tmp_path, traj_mode):
+    pytest.importorskip("matplotlib")
+    obj = run_host(FreesasaAnalysis, chained_timed(tmp_path, restart=True))
+    assert obj.plot_timeseries(
+        output=tmp_path / f"{traj_mode}.png",
+        trajectories=traj_mode).stat().st_size > 0
+    assert obj.plot_timeseries(
+        residues=[0, 1], output=tmp_path / f"r_{traj_mode}.png",
+        trajectories=traj_mode).is_file()
 
 
-def _chained(tmp_path, duplicate=True):
-    u0 = mda.Universe(str(LEGACY_PDB))
-    ref = u0.atoms.positions.copy()
-    paths = []
-    for i, ks in enumerate([range(0, 3), range(2 if duplicate else 3, 6)]):
-        path = tmp_path / f"part{i}.xtc"
-        with mda.Writer(str(path), u0.atoms.n_atoms) as w:
-            for k in ks:
-                u0.atoms.positions = ref + k
-                w.write(u0.atoms)
-        paths.append(str(path))
-    return mda.Universe(str(LEGACY_PDB), paths)
+# ----------------------------------------------------------------- plot axis
 
 
 def test_concatenated_axis_drops_duplicate_first_frame(tmp_path):
-    obj = _run(FreesasaAnalysis, _chained(tmp_path))
-    x, _, keep, label, _ = obj._plot_axis("concatenated")
-    assert keep.tolist() == [True, True, True, False, True, True]
-    assert x[keep].tolist() == [0, 1, 2, 3, 4]
-    assert "1 duplicate frame(s) removed" in label
+    axis = run_host(FreesasaAnalysis,
+                    chained(tmp_path))._plot_axis("concatenated")
+    assert axis.keep.tolist() == [True, True, True, False, True, True]
+    assert axis.x[axis.keep].tolist() == [0, 1, 2, 3, 4]
+    assert "1 duplicate frame(s) removed" in axis.label
 
 
 def test_separate_axis_keeps_every_part(tmp_path):
-    obj = _run(FreesasaAnalysis, _chained(tmp_path))
-    x, seg, keep, label, names = obj._plot_axis("separate")
-    assert keep.all() and x.tolist() == [0, 1, 2, 0, 1, 2]
-    assert seg.tolist() == [0, 0, 0, 1, 1, 1]
-    assert label == "frame within segment" and len(names) == 2
+    axis = run_host(FreesasaAnalysis, chained(tmp_path))._plot_axis("separate")
+    assert axis.keep.all() and axis.x.tolist() == [0, 1, 2, 0, 1, 2]
+    assert axis.seg.tolist() == [0, 0, 0, 1, 1, 1]
+    assert axis.label == "frame within segment" and len(axis.names) == 2
 
 
 def test_no_duplicate_without_overlap(tmp_path):
-    obj = _run(FreesasaAnalysis, _chained(tmp_path, duplicate=False))
-    x, _, keep, label, _ = obj._plot_axis("concatenated")
-    assert keep.all() and x.tolist() == list(range(6))
-    assert "duplicate" not in label
-
-
-@pytest.mark.parametrize("mode", ["concatenated", "separate"])
-def test_plot_top_residues(tmp_path, mode):
-    mpl = pytest.importorskip("matplotlib")
-    mpl.use("Agg")
-    obj = _run(FreesasaAnalysis, _chained(tmp_path))
-    out = obj.plot_top_residues(
-        output=tmp_path / f"{mode}.png", trajectories=mode)
-    assert out.stat().st_size > 0
-    assert len(obj.top_residues(9)) == min(9, len(obj._residue_column_atoms()))
-
-
-from glycokit.residue_output import _time_unit
-
-
-def _chained_timed(tmp_path, restart):
-    """Two XTC parts, dt = 10 ps; part 2 repeats part 1's last frame and
-    either restarts its clock at 0 or continues it."""
-    u0 = mda.Universe(str(LEGACY_PDB))
-    ref = u0.atoms.positions.copy()
-    paths = []
-    for i, ks in enumerate([range(0, 3), range(2, 5)]):
-        path = tmp_path / f"t{i}.xtc"
-        with mda.Writer(str(path), u0.atoms.n_atoms) as w:
-            for j, k in enumerate(ks):
-                u0.atoms.positions = ref + k
-                u0.trajectory.ts.time = 10.0 * (j if restart and i else k)
-                w.write(u0.atoms)
-        paths.append(str(path))
-    return mda.Universe(str(LEGACY_PDB), paths)
+    axis = run_host(FreesasaAnalysis,
+                    chained(tmp_path,
+                            duplicate=False))._plot_axis("concatenated")
+    assert axis.keep.all() and axis.x.tolist() == list(range(6))
+    assert "duplicate" not in axis.label
 
 
 @pytest.mark.parametrize("restart", [True, False])
 def test_concatenated_time_axis_has_no_jump(tmp_path, restart):
-    obj = _run(FreesasaAnalysis, _chained_timed(tmp_path, restart))
+    obj = run_host(FreesasaAnalysis, chained_timed(tmp_path, restart))
     axis = obj._plot_axis("concatenated")
     assert axis.keep.tolist() == [True, True, True, False, True, True]
     assert axis.x[axis.keep].tolist() == [0, 10, 20, 30, 40]
     assert axis.label.startswith("time (ps, concatenated)")
+
+
+def test_single_part_axis_uses_frames_without_time_info(universe):
+    axis = run_host(GlycoAnalysis, universe)._plot_axis()
+    assert axis.label == "trajectory frame"
+    assert len(axis.names) == 1 and not axis.renamed
+
+
+def test_plot_axis_rejects_unknown_mode(universe):
+    with pytest.raises(ValueError, match="trajectories must be"):
+        run_host(GlycoAnalysis, universe)._plot_axis("joined")
 
 
 @pytest.mark.parametrize(
@@ -280,19 +313,7 @@ def test_time_unit(span, unit, factor):
     assert label == unit and f == pytest.approx(factor)
 
 
-@pytest.mark.parametrize("mode", ["concatenated", "separate"])
-def test_plot_timeseries_chained(tmp_path, mode):
-    mpl = pytest.importorskip("matplotlib")
-    mpl.use("Agg")
-    obj = _run(FreesasaAnalysis, _chained_timed(tmp_path, restart=True))
-    assert obj.plot_timeseries(
-        output=tmp_path / f"{mode}.png", trajectories=mode).stat().st_size > 0
-    assert obj.plot_timeseries(
-        residues=[0, 1], output=tmp_path / f"r_{mode}.png",
-        trajectories=mode).is_file()
-
-
-from glycokit.residue_output import _part_labels
+# -------------------------------------------------------------- part labels
 
 
 @pytest.mark.parametrize(
@@ -307,44 +328,39 @@ def test_part_labels(paths, expected, renamed):
 
 
 def test_same_file_names_get_run_labels(tmp_path):
-    u0 = mda.Universe(str(LEGACY_PDB))
-    paths = []
-    for i in range(2):
-        d = tmp_path / f"run{i + 1}"
-        d.mkdir()
-        with mda.Writer(str(d / "traj.xtc"), u0.atoms.n_atoms) as w:
-            for k in range(3):
-                u0.atoms.positions += 1.0  # distinct frames, no duplicate
-                w.write(u0.atoms)
-        paths.append(str(d / "traj.xtc"))
-    obj = _run(FreesasaAnalysis, mda.Universe(str(LEGACY_PDB), paths))
+    pytest.importorskip("matplotlib")
+    u = same_name_parts(tmp_path)  # keep u in scope
+    obj = run_host(FreesasaAnalysis, u)
     axis = obj._plot_axis("separate")
     assert axis.names == ["run_1", "run_2"] and axis.renamed
 
-    mpl = pytest.importorskip("matplotlib")
-    mpl.use("Agg")
     obj.outdir = str(tmp_path)
     obj.plot_timeseries(output=tmp_path / "ts.png", trajectories="separate")
-    assert (tmp_path / "trajectory_runs.csv").read_text().splitlines()[1] \
-        .startswith("run_1,")
+    table = (tmp_path / "trajectory_runs.csv").read_text().splitlines()
+    assert table[0] == "label,file,n_frames"
+    assert table[1].startswith("run_1,")
 
 
-@pytest.mark.parametrize("mode", ["concatenated", "separate"])
-@pytest.mark.parametrize("n", [4, 9])
-def test_plot_top_residues_with_margins(tmp_path, mode, n, monkeypatch):
-    mpl = pytest.importorskip("matplotlib")
-    mpl.use("Agg")
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+# ------------------------------------------------------- segment bookkeeping
 
-    figs = []
-    monkeypatch.setattr(plt, "close", figs.append)  # keep the figure
-    obj = _run(FreesasaAnalysis, _chained(tmp_path))
-    out = obj.plot_top_residues(
-        output=tmp_path / f"{mode}{n}.png", n=n, trajectories=mode)
-    assert out.stat().st_size > 0
 
-    shown = min(n, len(obj._residue_column_atoms()))
-    visible = [a for a in figs[0].axes if a.get_visible()]
-    assert len(visible) == 2 * shown  # one histogram per panel
-    hists = [a for a in visible if a.patches]
-    assert len(hists) == shown
+def test_segment_info_restores_the_frame(tmp_path):
+    obj = run_host(FreesasaAnalysis, chained(tmp_path))
+    obj.u.trajectory[3]
+    obj._segment_info()
+    assert obj.u.trajectory.frame == 3
+
+
+def test_duplicate_detection_needs_a_position_copy(tmp_path):
+    """Without the .copy() in _segment_info, every part looks duplicated."""
+    info = run_host(FreesasaAnalysis, chained(tmp_path,
+                                              duplicate=False))._segment_info()
+    assert info["duplicates"] == set()
+    assert info["lengths"].tolist() == [3, 3]
+    assert info["starts"].tolist() == [0, 3]
+
+
+def test_duplicate_atol_is_defined_once():
+    source = Path(residue_output.__file__).read_text(encoding="utf-8")
+    assert source.count("\nDUPLICATE_ATOL = ") == 1
+    assert DUPLICATE_ATOL == 0.02

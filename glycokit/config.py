@@ -5,6 +5,7 @@ import MDAnalysis as mda
 
 # ============= Configuration Variables =============
 
+RESIDUE_FRAMES_NAME = "residue_frames.csv"
 VMD_SCRIPT_NAME = "load_user_attributes.vmd"
 DEFAULT_OUTDIR_NAME = "glyco_output"
 
@@ -48,6 +49,7 @@ OUTPUT_FILES = {
     "glyco_stats.cxc": "write_chimerax",
     "glyco_timeseries.png": "write_plots",
     "glyco_top_residues.png": "write_plots",
+    RESIDUE_FRAMES_NAME: None,
     "residue_histograms.csv": "write_stats",
     "residue_histograms.png": "write_plots",
     "residue_statistics.csv": "write_stats",
@@ -102,3 +104,24 @@ def _compare_default(name):
     """GLYCO_COMPARE_<name> if set, else the built-in default."""
     value = os.environ.get(COMPARE_ENV_PREFIX + name, "").strip()
     return value if value else COMPARE_DEFAULTS[name]
+
+# glyco plot (plot_runs.py): names of the per-run tables and the plot columns
+#: per-frame table written by every run (GlycoAnalysis.write_frame_summary)
+FRAME_NAME = "frame_summary.csv"
+#: parameters, analyzed frames and package versions of a run
+CONFIG_NAME = "run_config.json"
+#: this module's own output
+PLOT_RUNS_NAME = "runs_comparison.png"
+
+#: y columns of FRAME_NAME, preferred first
+Y_COLUMNS = (
+    "mean_surface_glycan_count", "mean_glycan_count", "total_glycan_count",
+    "max_glycan_count", "n_counted_residues", "n_surface_residues",
+    "n_blocked_pairs", "mean_blocked_distance",
+)
+
+#: x columns per --x
+X_COLUMNS = {
+    "frame": ("trajectory_frame", "analyzed_frame"),
+    "time": ("time", ),
+}

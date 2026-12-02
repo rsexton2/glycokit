@@ -172,6 +172,8 @@ class FreesasaAnalysis(ResidueOutputMixin, AnalysisBase):
     _timeseries_plot_name = "sasa_timeseries.png"
     _top_residues_plot_name = "sasa_top_residues.png"
 
+    progress: str = "auto"  # --progress {auto,on,off}
+
     @classmethod
     def get_supported_backends(cls):
         """

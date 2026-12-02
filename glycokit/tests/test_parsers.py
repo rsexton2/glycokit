@@ -1,15 +1,20 @@
 """
-Tests for the argparse type functions in glycokit.parsers and their use in
-base_parser() and compare_parser().
+Tests of the glyco command-line parsers (glycokit.parsers) and the argparse
+type functions they use (defined in glycokit._cli_common).
 """
 
 import argparse
 import math
+import sys
+from pathlib import Path
 
 import pytest
 
 from glycokit._cli_common import (
-    n_workers_int, non_negative_float, positive_float,
+    SHARED_OPTIONS, n_workers_int, non_negative_float, positive_float,
+)
+from glycokit.config import (
+    _BLOCKING_TESTS, COMPARE_DEFAULTS, COMPARE_ENV_PREFIX, OUTPUT_FILES,
 )
 from glycokit.parsers import (
     base_parser, compare_parser, sasa_parser, standardize_parser,
@@ -17,6 +22,19 @@ from glycokit.parsers import (
 from glycokit.standardize import StandardizeOptions
 
 NAN_SPELLINGS = ("nan", "NaN", "-nan")
+
+
+def _action(parser, dest):
+    for action in parser._actions:  # pylint: disable=protected-access
+        if action.dest == dest:
+            return action
+    raise KeyError(dest)
+
+
+def _help(parser):
+    """Help text with whitespace normalised (independent of terminal width)."""
+    return " ".join(parser.format_help().split())
+
 
 # --------------------------------------------------------------------------
 # type functions called directly
@@ -92,6 +110,18 @@ def test_n_workers_int_rejects_non_integers(text):
 
 
 # --------------------------------------------------------------------------
+# every parser
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "factory", [base_parser, standardize_parser, compare_parser, sasa_parser])
+def test_help_renders(factory):
+    """Catches bad '%' escapes in help strings and broken formatters."""
+    assert "usage:" in factory().format_help()
+
+
+# --------------------------------------------------------------------------
 # base_parser: values are checked at parse time
 # --------------------------------------------------------------------------
 
@@ -163,6 +193,52 @@ def test_base_parser_defaults_unchanged():
     assert isinstance(d["n_workers"], int)
 
 
+EXPECTED_RUN_DEFAULTS = {
+    "top": None,
+    "traj": None,
+    "indir": None,
+    "in_types": "pdb,gro,cif,mmcif",
+    "prot_sel": "protein",
+    "block_sel": "protein",
+    "gly_sel": None,
+    "mode": "default",
+    "blocking": None,
+    "distance_cutoff": 30.0,
+    "cylinder_radius": 1.4,
+    "vdw_scale": 1.0,
+    "vdw_probe": 0.0,
+    "area_cutoff": 30.0,
+    "sasa_probe": 1.4,
+    "sasa_env": None,
+    "skip_sasa": False,
+    "sasa_hetatm": False,
+    "frame_list": None,
+    "frame_start": None,
+    "frame_stop": None,
+    "frame_step": None,
+    "outdir": None,
+    "force": False,
+    "bfactor_frame": None,
+    "write_vmd": False,
+    "write_excluded": False,
+    "write_blockers": False,
+    "write_stats": False,
+    "write_chimerax": False,
+    "write_plots": False,
+    "plot_trajectories": "concatenated",
+    "verbose": False,
+    "n_workers": 1,
+    "device": "auto",
+    "color": "auto",
+    "progress": "auto",
+}
+
+
+def test_base_parser_all_defaults():
+    """Strict on purpose: update this dict when an option is added or changed."""
+    assert vars(_parse([])) == EXPECTED_RUN_DEFAULTS
+
+
 def test_base_parser_option_types():
     """The checked options really use the custom types."""
     expected = {
@@ -180,6 +256,101 @@ def test_base_parser_option_types():
         assert types[dest] is func, f"{dest}: type is {types[dest]!r}"
 
 
+def test_base_parser_help_on_no_args(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["glyco"])
+    with pytest.raises(SystemExit) as exc:
+        base_parser().parse_args()
+    assert exc.value.code == 1
+    assert "usage: glyco run" in capsys.readouterr().err
+
+
+def test_base_parser_help_shows_defaults_and_percent_sign():
+    text = _help(base_parser())
+    assert "(default: 30.0)" in text
+    assert "95% interval" in text
+
+
+def test_base_parser_typical_command_line():
+    a = _parse(
+        [
+            "-a", "top.pdb", "-b", "run1.xtc", "run2.xtc", "--gs",
+            "resname NAG BMA", "-j", "-1", "--blocking", "cylinder", "--cr",
+            "1.2", "--vdw-scale", "0.8", "--vdw-probe", "0", "--bs",
+            "protein and not resname PRO", "--frames", "0", "5", "10", "-o",
+            "out", "-y", "--write-stats",
+        ])
+    assert a.top == "top.pdb"
+    assert a.traj == ["run1.xtc", "run2.xtc"]
+    assert a.gly_sel == "resname NAG BMA"
+    assert a.n_workers == -1
+    assert a.blocking == "cylinder" and a.cylinder_radius == 1.2
+    assert a.vdw_scale == 0.8 and a.vdw_probe == 0.0
+    assert a.block_sel == "protein and not resname PRO"
+    assert a.frame_list == [0, 5, 10]
+    assert a.outdir == "out" and a.force and a.write_stats
+
+
+@pytest.mark.parametrize("flag", ["--bs", "--block-sel"])
+def test_base_parser_block_selection_aliases(flag):
+    assert _parse([flag, "all"]).block_sel == "all"
+
+
+def test_base_parser_mode_choices_match_config():
+    parser = base_parser()
+    assert set(_action(parser, "mode").choices) == set(_BLOCKING_TESTS)
+    assert tuple(_action(parser,
+                         "blocking").choices) == _BLOCKING_TESTS["default"]
+
+
+@pytest.mark.parametrize(
+    "argv", [
+        ["--mode", "v3"], ["--blocking", "box"
+                           ],  # box is only reachable through --mode v1
+        ["--device", "tpu"], ["--frames"], ["--frames", "x"],
+        ["--plot-trajectories", "stacked"], ["--distance", "5"
+                                             ],  # abbreviations are disabled
+        ["--unknown"],
+    ])
+def test_base_parser_rejects_invalid_arguments(argv, capsys):
+    _parse_error(argv, capsys)
+
+
+@pytest.mark.parametrize(
+    "filename, dest",
+    [(name, dest) for name, dest in OUTPUT_FILES.items() if dest is not None])
+def test_output_file_flags_exist_in_run(filename, dest):
+    action = _action(base_parser(), dest)
+    assert action.default is False, filename
+    assert action.const is True, filename  # store_true
+
+
+def test_base_parser_does_not_enforce_input_exclusivity():
+    """Documented in the help text but checked later, not by argparse."""
+    a = _parse(["-a", "t.pdb", "--indir", "d"])
+    assert a.top == "t.pdb" and a.indir == "d"
+
+
+# --------------------------------------------------------------------------
+# flags shared by glyco run and compare.py
+# --------------------------------------------------------------------------
+
+_SHARED_VALUES = {
+    "PROTEIN_SELECTION": ("protein and chain A", "protein and chain A"),
+    "GLYCAN_SELECTION": ("resname NAG", "resname NAG"),
+    "N_WORKERS": ("2", 2),
+}
+
+
+@pytest.mark.parametrize("key", sorted(SHARED_OPTIONS))
+def test_shared_flags_agree_between_run_and_compare(key):
+    text, expected = _SHARED_VALUES.get(key, ("2.5", 2.5))
+    for flag in SHARED_OPTIONS[key]["flags"]:
+        run_ns = base_parser().parse_args([flag, text])
+        cmp_ns = compare_parser().parse_args([flag, text])
+        assert getattr(run_ns, SHARED_OPTIONS[key]["dest"]) == expected, flag
+        assert getattr(cmp_ns, key.lower()) == expected, flag
+
+
 # --------------------------------------------------------------------------
 # compare_parser: environment defaults go through the same types
 # --------------------------------------------------------------------------
@@ -194,15 +365,60 @@ def test_compare_parser_cli_values(capsys):
     assert "must be positive" in capsys.readouterr().err
 
 
+EXPECTED_COMPARE_DEFAULTS = {
+    "pdb":
+    Path("../data/gper_std.pdb"),  # string default goes through type=Path
+    "glycans": None,
+    "protein_selection": "protein",
+    "glycan_selection": "",
+    "distance_cutoff": 30.0,
+    "area_cutoff": 30.0,
+    "probe": 1.4,
+    "cylinder_radius": 1.4,
+    "sasa_tolerance": 0.006,
+    "glyco_command": ("glyco", "run"),  # split by command_line
+    "n_workers": 8,
+    "v1_root": Path("/home/r2/opt/GLYCO"),
+    "v2_root": Path("/home/r2/opt/GLYCO-2"),
+    "v1_env": "GLYCO",
+    "v2_env": "GLYCO2",
+    "no_normalize": False,
+    "keep_output": False,
+    "json_summary": None,
+    "print_config": False,
+}
+
+
+def test_compare_parser_all_defaults():
+    assert vars(compare_parser().parse_args([])) == EXPECTED_COMPARE_DEFAULTS
+
+
+@pytest.mark.parametrize("name", sorted(COMPARE_DEFAULTS))
+def test_compare_parser_help_names_env_and_builtin(name):
+    action = _action(compare_parser(), name.lower())
+    expected = f"[{COMPARE_ENV_PREFIX}{name}; built-in {COMPARE_DEFAULTS[name]!r}]"
+    assert action.help.endswith(expected)
+
+
 @pytest.mark.parametrize(
     "env, value, dest, expected", [
         ("GLYCO_COMPARE_DISTANCE_CUTOFF", "26.5", "distance_cutoff", 26.5),
         ("GLYCO_COMPARE_N_WORKERS", "-1", "n_workers", -1),
+        ("GLYCO_COMPARE_SASA_TOLERANCE", "0.01", "sasa_tolerance", 0.01),
+        ("GLYCO_COMPARE_GLYCANS", "NAG,BMA NAG", "glycans", ("NAG", "BMA")),
+        (
+            "GLYCO_COMPARE_GLYCO_COMMAND", "python -m glycokit.glyco",
+            "glyco_command", ("python", "-m", "glycokit.glyco")),
+        ("GLYCO_COMPARE_PDB", "x.pdb", "pdb", Path("x.pdb")),
+        ("GLYCO_COMPARE_V1_ENV", "myenv", "v1_env", "myenv"),
+        (
+            "GLYCO_COMPARE_PROTEIN_SELECTION", "protein and chain A",
+            "protein_selection", "protein and chain A"),
     ],
 )
 def test_compare_parser_env_defaults_converted(
-        monkeypatch, env, value, dest, expected):
-    monkeypatch.setenv(env, value)
+        compare_env, env, value, dest, expected):
+    compare_env.setenv(env, value)
     assert getattr(compare_parser().parse_args([]), dest) == expected
 
 
@@ -210,15 +426,58 @@ def test_compare_parser_env_defaults_converted(
     "env, value, message", [
         ("GLYCO_COMPARE_DISTANCE_CUTOFF", "0", "must be positive"),
         ("GLYCO_COMPARE_N_WORKERS", "0", "must be -1 or >= 1"),
+        ("GLYCO_COMPARE_SASA_TOLERANCE", "nan", "must be positive"),
+        ("GLYCO_COMPARE_GLYCANS", " , ", "no names given"),
+        (
+            "GLYCO_COMPARE_GLYCO_COMMAND", "'unclosed",
+            "invalid command_line value"),
     ],
 )
 def test_compare_parser_env_defaults_rejected(
-        monkeypatch, capsys, env, value, message):
+        compare_env, capsys, env, value, message):
     """Invalid environment defaults fail like invalid options."""
-    monkeypatch.setenv(env, value)
-    with pytest.raises(SystemExit):
+    compare_env.setenv(env, value)
+    with pytest.raises(SystemExit) as exc:
         compare_parser().parse_args([])
+    assert exc.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_compare_parser_blank_env_uses_builtin(compare_env):
+    compare_env.setenv(COMPARE_ENV_PREFIX + "N_WORKERS", "   ")
+    assert compare_parser().parse_args([]).n_workers == 8
+
+
+def test_compare_parser_cli_overrides_env(compare_env):
+    compare_env.setenv(COMPARE_ENV_PREFIX + "N_WORKERS", "4")
+    assert compare_parser().parse_args(["-j", "2"]).n_workers == 2
+
+
+def test_compare_parser_reads_env_when_built(compare_env):
+    parser = compare_parser()
+    compare_env.setenv(COMPARE_ENV_PREFIX + "N_WORKERS", "4")
+    assert parser.parse_args([]).n_workers == 8
+
+
+def test_compare_parser_help_shows_builtin_even_when_env_is_set(compare_env):
+    compare_env.setenv(COMPARE_ENV_PREFIX + "N_WORKERS", "4")
+    action = _action(compare_parser(), "n_workers")
+    assert action.default == "4"
+    assert "built-in 8" in action.help
+
+
+def test_compare_parser_run_options():
+    a = compare_parser().parse_args(
+        [
+            "--no-normalize", "--keep-output", "--json-summary", "out.json",
+            "--print-config",
+        ])
+    assert a.no_normalize and a.keep_output and a.print_config
+    assert a.json_summary == Path("out.json")
+
+
+def test_compare_parser_epilog_mentions_prefix():
+    assert COMPARE_ENV_PREFIX in compare_parser().epilog
 
 
 # --------------------------------------------------------------------------
@@ -254,20 +513,151 @@ def test_standardize_parser_defaults_match_options():
         "warn" if a.allow_incomplete else "error") == o.incomplete_sidechains
 
 
+EXPECTED_STANDARDIZE_DEFAULTS = {
+    "topology": "model.pdb",
+    "out": None,
+    "traj": None,
+    "topology_format": None,
+    "frame": 0,
+    "glycan_guess": "auto",
+    "glycan_resnames": None,
+    "not_glycan": None,
+    "glycan_chain_mode": "attached",
+    "glycan_chain": "G",
+    "glycan_segid": None,
+    "glycan_resid_start": 1,
+    "glycan_record": "keep",
+    "glycan_placement": "auto",
+    "ter_before_glycans": False,
+    "link_cutoff": 2.0,
+    "protein_chain_default": "A",
+    "chain_overflow": "segid",
+    "no_renumber_solvent": False,
+    "keep_his_names": False,
+    "no_terminal_oxygens": False,
+    "caps": "keep",
+    "resname_map": [],
+    "long_resnames": "warn",
+    "allow_incomplete": False,
+    "gap_cutoff": 2.0,
+    "altloc": "keep",
+    "conect": "het",
+    "no_keep_cryst1": False,
+    "cryst1": None,
+    "color": "auto",
+}
+
+
+def test_standardize_parser_all_defaults():
+    """Strict: catches options added to the parser but not to StandardizeOptions."""
+    a = standardize_parser().parse_args(["model.pdb"])
+    assert vars(a) == EXPECTED_STANDARDIZE_DEFAULTS
+
+
+def test_standardize_parser_requires_topology(capsys):
+    with pytest.raises(SystemExit) as exc:
+        standardize_parser().parse_args([])
+    assert exc.value.code == 2
+    assert "TOPOLOGY" in capsys.readouterr().err
+
+
+def test_standardize_parser_list_options():
+    a = standardize_parser().parse_args(
+        [
+            "model.pdb", "--resname-map", "HSD=HIS", "CYX=CYS",
+            "--glycan-resnames", "0GA", "4YB", "--not-glycan", "NAD",
+            "--cryst1", "10", "20", "30",
+        ])
+    assert a.resname_map == [("HSD", "HIS"), ("CYX", "CYS")]
+    assert a.glycan_resnames == ["0GA", "4YB"]
+    assert a.not_glycan == ["NAD"]
+    assert a.cryst1 == [10.0, 20.0, 30.0]
+
+
+def test_standardize_parser_glycan_labels():
+    a = standardize_parser().parse_args(
+        [
+            "model.pdb", "--glycan-chain-mode", "single", "--glycan-chain", "x",
+            "--glycan-segid", "GLYC", "--glycan-resid-start", "100",
+        ])
+    assert (
+        a.glycan_chain_mode, a.glycan_chain, a.glycan_segid,
+        a.glycan_resid_start) == ("single", "x", "GLYC", 100)
+
+
+@pytest.mark.parametrize(
+    "argv", [
+        ["--glycan-chain", "AB"], ["--glycan-chain", "-"],
+        ["--glycan-segid", "ABCDE"], ["--protein-chain-default", "AA"],
+        ["--frame", "-1"], ["--link-cutoff", "0"], ["--gap-cutoff", "-2"],
+        ["--resname-map", "HSD"], ["--resname-map", "HSD=HISTI"],
+        ["--cryst1", "10", "0", "30"], ["--glycan-guess", "maybe"],
+        ["--glycan-placement", "start"], ["--glycan-record", "HET"],
+        ["--caps", "drop"], ["--altloc", "last"], ["--conect", "some"],
+        ["--long-resnames", "ignore"], ["--chain-overflow", "wrap"],
+    ])
+def test_standardize_parser_rejects_invalid_arguments(argv):
+    with pytest.raises(SystemExit) as exc:
+        standardize_parser().parse_args(["model.pdb", *argv])
+    assert exc.value.code == 2
+
+
+# --------------------------------------------------------------------------
+# sasa_parser
+# --------------------------------------------------------------------------
+
+
 def _sasa(argv):
     return sasa_parser().parse_args(["-a", "in.pdb", *argv])
 
 
+EXPECTED_SASA_DEFAULTS = {
+    "top": "in.pdb",
+    "traj": None,
+    "selection": "protein",
+    "sasa_probe": 1.4,
+    "write_atom_areas": False,
+    "frame_list": None,
+    "frame_start": None,
+    "frame_stop": None,
+    "frame_step": None,
+    "outdir": None,
+    "force": False,
+    "bfactor_frame": None,
+    "write_stats": False,
+    "stats_bin_width": 5.0,
+    "write_vmd": False,
+    "write_chimerax": False,
+    "write_plots": False,
+    "plot_trajectories": "concatenated",
+    "n_workers": 1,
+    "color": "auto",
+    "progress": "auto",
+}
+
+
 def test_sasa_parser_defaults():
-    a = _sasa([])
-    assert a.selection == "protein" and a.sasa_probe == 1.4
-    assert a.write_vmd is False and a.write_chimerax is False
-    assert a.write_stats is False and a.write_plots is False
-    assert a.write_atom_areas is False
-    assert a.stats_bin_width == 5.0
-    assert a.plot_trajectories == "concatenated"
-    assert a.bfactor_frame is None and a.outdir is None
-    assert a.n_workers == 1 and a.color == "auto"
+    """Strict on purpose: update this dict when an option is added or changed."""
+    assert vars(_sasa([])) == EXPECTED_SASA_DEFAULTS
+
+
+def test_sasa_parser_typical_command_line():
+    a = sasa_parser().parse_args(
+        [
+            "--top", "top.pdb", "-b", "a.xtc", "b.xtc", "--selection",
+            "protein and chain A", "--probe-radius", "1.2", "-j", "-1",
+            "--bfactor-frame", "0",
+        ])
+    assert a.top == "top.pdb" and a.traj == ["a.xtc", "b.xtc"]
+    assert a.selection == "protein and chain A"
+    assert a.sasa_probe == 1.2 and a.n_workers == -1 and a.bfactor_frame == 0
+
+
+@pytest.mark.parametrize("argv", [["--pr", "-1"], ["-j", "0"], ["--sel"]])
+def test_sasa_parser_rejects_invalid_arguments(argv):
+    with pytest.raises(SystemExit) as exc:
+        _sasa(argv)
+    assert exc.value.code == 2
 
 
 @pytest.mark.parametrize(
@@ -344,3 +734,5 @@ def test_frame_slicing_dests_are_shared(parser):
         ["-a", "in.pdb", "--start", "1", "--stop", "9", "--step", "2"])
     assert (a.frame_start, a.frame_stop, a.frame_step) == (1, 9, 2)
     assert a.frame_list is None
+    for name in ("start", "stop", "step", "frames"):  # AnalysisBase's own names
+        assert not hasattr(a, name)

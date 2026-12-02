@@ -42,7 +42,7 @@ def progress_mode(verbose=None, stream=None):
     ``'bar'`` or ``'off'`` for the given verbosity.
 
     ``verbose`` None means auto: a bar only on a terminal. The "1" tests
-    match console.use_color and glyco.main.
+    match console.use_color and the glyco CLI (cli.main).
     """
     env = os.environ
     if env.get(NO_PROGRESS_ENV) == "1" or env.get(STREAMLIT_ENV) == "1":

@@ -1,5 +1,7 @@
 """Run ``python -m glycokit.standardize``."""
 
-from glycokit.standardize.cli import main
+import sys
 
-main()
+from glycokit.standardize import main
+
+sys.exit(main())

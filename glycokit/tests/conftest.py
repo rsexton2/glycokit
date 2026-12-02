@@ -16,8 +16,11 @@ Examples (use '=' for options whose value is a path):
     pytest -m legacy --glyco-structure=test_PROR.pdb --glyco-compare=/path/compare.py \
         --glyco-compare-vary="dc=26.5,30" --glyco-compare-vary="cr=1.0,1.4"
     pytest -n auto --dist loadgroup --glyco-order slow-first
-"""
 
+The Numba cache directory is set below, so the parallel v1 box test is
+compiled once per machine instead of once per session (and once per xdist
+worker).  Add tests/.numba_cache to .gitignore.
+"""
 import dataclasses
 import glob
 import hashlib
@@ -25,6 +28,7 @@ import importlib
 import importlib.util
 import itertools
 import json
+import logging
 import math
 import os
 import re
@@ -36,15 +40,73 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import MDAnalysis as mda
-import numpy as np
-import pytest
-from MDAnalysis.coordinates.memory import MemoryReader
+import MDAnalysis as mda  # noqa: E402
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+from MDAnalysis.coordinates.memory import MemoryReader  # noqa: E402
+
+from glycokit.console import set_color_mode  # noqa: E402
+from glycokit.utils import _parser_defaults  # noqa: E402
 
 try:  # tests/ as a package
     from . import glyco_cases
 except ImportError:  # tests/ as a plain directory
     import glyco_cases
+
+# --------------------------------------------------------------------------
+# process environment
+#
+# Must be set before numba, matplotlib or any BLAS is imported, so this
+# block comes before the third-party imports below (hence the noqa: E402
+# markers on those).  glycokit.utils decorates box_pairs with njit at
+# import time, so NUMBA_CACHE_DIR has to be in place first.
+# --------------------------------------------------------------------------
+
+os.environ.setdefault("MPLBACKEND", "Agg")  # before matplotlib is imported
+
+#: xdist sets this in each worker's environment; 1 when running serially
+_XDIST_WORKERS = max(1, int(os.environ.get("PYTEST_XDIST_WORKER_COUNT") or 1))
+
+
+def _available_cpus():
+    """CPUs this process may actually use (affinity / cgroup aware)."""
+    count = getattr(os, "process_cpu_count", None)
+    if count is not None:  # Python >= 3.13
+        return count() or 1
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:  # not Linux
+        return os.cpu_count() or 1
+
+
+def _default_n_workers():
+    """
+    Default glyco -j: the whole machine serially, this worker's share
+    under xdist.
+
+    A positive count, not -1: test_cli_matches_library passes the value
+    straight on as 'glyco -j <value>', and argparse can read '-1' as an
+    option rather than a negative number.
+    """
+    return max(1, _available_cpus() // _XDIST_WORKERS)
+
+
+# Persist the njit(cache=True) compilation of box_pairs.  Without a
+# writable cache directory numba cannot cache a function compiled from an
+# installed package, so every session - and every xdist worker -
+# recompiles the parallel box test before the first v1 test can run.
+os.environ.setdefault(
+    "NUMBA_CACHE_DIR", str(Path(__file__).resolve().parent / ".numba_cache"))
+
+# Thread caps for the libraries glycokit does NOT size itself, so N xdist
+# workers do not each start N threads.  NUMBA_NUM_THREADS is deliberately
+# left alone: it is a hard ceiling fixed at import time, and
+# set_box_threads() raises if n_workers exceeds it.
+if _XDIST_WORKERS > 1:
+    _share = str(_default_n_workers())
+    for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+                 "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(_var, _share)
 
 MODES = glyco_cases.MODES
 MODE_SPECS = glyco_cases.MODE_SPECS
@@ -52,7 +114,7 @@ ENV_PREFIX = "GLYCO_COMPARE_"
 
 LEGACY_PDB = (
     Path(__file__).resolve().parents[1] / "data" / "legacy_pdbs" /
-    "18_sarscov2_frame_1__BGL_BMA_AMA__23_all.pdb")
+    "19_1gya_one_glycan__NAG_BMA_MAN__23_all_bfactor.pdb")
 
 # shared by glycokit and compare.py:
 # key -> (help, env name, type, GlycoAnalysis keyword, glyco flag, compare.py flag)
@@ -112,6 +174,7 @@ CASE_ONLY = {
 _DUR_KEY = "glycokit/group_durations"
 _timings = defaultdict(float)  # group -> seconds, collected this session
 _report_groups = {}  # nodeid -> group (serial runs / xdist workers)
+_from_workers = False  # xdist workers reported their own timings
 
 # --------------------------------------------------------------------------
 # data classes
@@ -269,7 +332,8 @@ def pytest_addoption(parser):
     g.addoption(
         "--glyco-n-workers", type=int, default=None,
         help=f"glyco -j/--n-workers (-1 = all processors); default "
-        f"${ENV_PREFIX}N_WORKERS, else 2",
+        f"${ENV_PREFIX}N_WORKERS, else this process's CPU share "
+        f"({_default_n_workers()})",
     )
 
     g.addoption(
@@ -277,8 +341,10 @@ def pytest_addoption(parser):
         help="comma-separated subset of: " + ", ".join(MODES),
     )
     g.addoption(
-        "--glyco-max-frames", type=int, default=3,
-        help="frames analysed per trajectory (evenly spaced; 0 = all)",
+        "--glyco-max-frames", type=int, default=2,
+        help="frames analysed per trajectory (evenly spaced; 0 = all). "
+        "2 gives the first and last frame, which is what the frame-mapping "
+        "tests check; raise it to exercise more of the per-frame loop",
     )
     g.addoption(
         "--glyco-module", default="glycokit.glyco",
@@ -299,7 +365,8 @@ def pytest_addoption(parser):
         "--glyco-order", choices=["none", "fast-first",
                                   "slow-first"], default="none",
         help="order (case, mode) groups by duration recorded in earlier runs; "
-        "unmeasured groups count as slow",
+        "unmeasured groups count as slow. Default: none, except slow-first "
+        "when running with -n",
     )
 
     c = parser.getgroup("glyco-compare", "legacy comparison through compare.py")
@@ -343,6 +410,28 @@ def pytest_addoption(parser):
 # --------------------------------------------------------------------------
 # configuration
 # --------------------------------------------------------------------------
+def _write_parts(outdir, template, frame_sets, times=None, prefix="part"):
+    """Write one XTC per entry in ``frame_sets``; return the file paths.
+
+    ``frame_sets`` is an iterable of iterables of integer offsets: frame
+    ``k`` has positions ``template + k``, so parts that share an offset
+    share a frame (that is how the duplicate first frame is built).
+
+    ``times`` is an optional ``f(part, j, k) -> ps`` callable; without it
+    the frames carry whatever time the template has.
+    """
+    ref = template.atoms.positions.copy()
+    paths = []
+    for i, ks in enumerate(frame_sets):
+        path = outdir / f"{prefix}{i}.xtc"
+        with mda.Writer(str(path), template.atoms.n_atoms) as writer:
+            for j, k in enumerate(ks):
+                template.atoms.positions = ref + k
+                if times is not None:
+                    template.trajectory.ts.time = float(times(i, j, k))
+                writer.write(template.atoms)
+        paths.append(str(path))
+    return paths
 
 
 def _abs_existing(path):
@@ -399,7 +488,7 @@ def _resolve_settings(config):
 
     n_workers = opt("--glyco-n-workers")
     if n_workers is None:
-        n_workers = _env("N_WORKERS", int, 2)
+        n_workers = _env("N_WORKERS", int, _default_n_workers())
     if n_workers != -1 and n_workers < 1:
         raise pytest.UsageError("n_workers must be -1 or >= 1")
     return values, names, n_workers
@@ -434,6 +523,7 @@ def _parse_vary(specs):
 def _attach_case_settings(config):
     path = config.getoption("--glyco-cases") or _env("CASES")
     strict = config.getoption("--glyco-cases-strict")
+    entries = []
     try:
         entries = glyco_cases.load_manifest(path) if path else []
         cases = []
@@ -521,8 +611,14 @@ def pytest_report_header(config):
     shown = ", ".join(f"{k}={s[k]!r}" for k in SHARED if s[k] is not None)
     lines = [
         f"glycokit settings: {shown}, n_workers={config.glyco_n_workers}, "
-        f"modes={config.glyco_modes}"
+        f"modes={config.glyco_modes}, "
+        f"max_frames={config.getoption('--glyco-max-frames')}"
     ]
+    if _XDIST_WORKERS > 1:
+        lines.append(
+            f"glycokit: {_XDIST_WORKERS} xdist worker(s), "
+            f"{_available_cpus()} CPU(s) visible")
+    lines.append(f"glycokit: numba cache {os.environ['NUMBA_CACHE_DIR']}")
 
     if not config.glyco_cases:
         lines.append(
@@ -626,6 +722,8 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.xdist_group(g))
 
     order = config.getoption("--glyco-order")
+    if order == "none" and config.getoption("numprocesses", None):
+        order = "slow-first"  # pack the expensive groups in first
     if order == "none":
         return
     known = config.cache.get(_DUR_KEY, {})
@@ -662,15 +760,32 @@ def pytest_runtest_logreport(report):
     _timings[_group_key_from_report(report)] += report.duration
 
 
+def _store_durations(config, durations):
+    stored = config.cache.get(_DUR_KEY, {})
+    stored.update({g: round(float(t), 3) for g, t in durations.items()})
+    config.cache.set(_DUR_KEY, stored)
+
+
 def pytest_sessionfinish(session):
-    if hasattr(session.config,
-               "workerinput"):  # xdist worker: controller writes
-        return
     if not _timings:
         return
-    stored = session.config.cache.get(_DUR_KEY, {})
-    stored.update({g: round(t, 3) for g, t in _timings.items()})
-    session.config.cache.set(_DUR_KEY, stored)
+    out = getattr(session.config, "workeroutput", None)
+    if out is not None:  # xdist worker: hand the timings up to the controller
+        out["glyco_durations"] = {g: round(t, 3) for g, t in _timings.items()}
+        return
+    if _from_workers:  # the workers measured the same groups, keyed properly
+        return
+    _store_durations(session.config, _timings)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):  # xdist controller only
+    """Merge the timings one worker measured."""
+    global _from_workers  # pylint: disable=global-statement
+    data = (getattr(node, "workeroutput", None) or {}).get("glyco_durations")
+    if data:
+        _from_workers = True
+        _store_durations(node.config, data)
 
 
 # --------------------------------------------------------------------------
@@ -678,17 +793,88 @@ def pytest_sessionfinish(session):
 # --------------------------------------------------------------------------
 
 
-@pytest.fixture
-def universe():
-    """Fresh Universe per test (writers modify tempfactors)."""
+@pytest.fixture(scope="session")
+def _parsed_universe():
+    """Parse LEGACY_PDB once; never handed to a test directly."""
     return mda.Universe(str(LEGACY_PDB))
 
 
 @pytest.fixture
-def small_universe():
+def universe():
+    """Fresh Universe per test.
+
+    Parsed from the file on purpose: _parsed_universe.copy() is
+    MemoryReader-backed and has filename None, and the viewer-script
+    writers need the topology file name.
+    """
+    return mda.Universe(str(LEGACY_PDB))
+
+
+@pytest.fixture
+def make_universe():
+    """make_universe(names, resindex=None, **topology_attrs) -> small Universe."""
+
+    def make(names, resindex=None, **attrs):
+        n = len(names)
+        resindex = list(range(n)) if resindex is None else list(resindex)
+        u = mda.Universe.empty(
+            n, n_residues=max(resindex) + 1, atom_resindex=resindex,
+            trajectory=True)
+        u.add_TopologyAttr("names", list(names))
+        for key, value in attrs.items():
+            u.add_TopologyAttr(key, list(value))
+        return u
+
+    return make
+
+
+@pytest.fixture(scope="session")
+def _protein_subset(_parsed_universe):
+    """Merged once; never handed to a test directly.
+
+    mda.Merge() already returns a MemoryReader-backed Universe with no
+    file name, so a per-test copy is equivalent to merging again - but
+    without re-parsing LEGACY_PDB.
+    """
+    return mda.Merge(_parsed_universe.select_atoms("protein and resid 1:30"))
+
+
+@pytest.fixture
+def small_universe(_protein_subset):
     """Protein-only subset, small enough for quick FreeSASA tests."""
-    u = mda.Universe(str(LEGACY_PDB))
-    return mda.Merge(u.select_atoms("protein and resid 1:30"))
+    return _protein_subset.copy()
+
+
+@pytest.fixture(scope="session")
+def chained_paths(tmp_path_factory, _parsed_universe):
+    """Two 3-frame parts, 6 frames total, part 2 repeats part 1's last."""
+    d = tmp_path_factory.mktemp("chained")
+    return _write_parts(d, _parsed_universe.copy(), [range(0, 3), range(2, 5)])
+
+
+@pytest.fixture(scope="session")
+def distinct_paths(tmp_path_factory, _parsed_universe):
+    """Same, with no overlapping frame."""
+    d = tmp_path_factory.mktemp("distinct")
+    return _write_parts(d, _parsed_universe.copy(), [range(0, 3), range(3, 6)])
+
+
+@pytest.fixture(scope="session", params=[True, False], ids=["restart", "cont"])
+def timed_paths(request, tmp_path_factory, _parsed_universe):
+    """dt = 10 ps; part 2 either restarts its clock at 0 or continues."""
+    d = tmp_path_factory.mktemp("timed")
+    restart = request.param
+    return _write_parts(
+        d, _parsed_universe.copy(), [range(0, 3), range(2, 5)],
+        times=lambda i, j, k: 10.0 * (j if (restart and i) else k), prefix="t")
+
+
+@pytest.fixture
+def chained_universe(chained_paths):
+    """Topology parsed from the file on purpose: a Universe built from a
+    Topology object has filename None, which the viewer-script writers
+    need."""
+    return mda.Universe(str(LEGACY_PDB), list(chained_paths))
 
 
 @pytest.fixture(scope="session")
@@ -774,10 +960,9 @@ def _has_record_types(glyco, universe):
 
 
 def _default_frames(n_frames, max_frames):
+    """Evenly spaced analysed frames, or None for all of them."""
     if n_frames <= 1 or max_frames <= 0 or max_frames >= n_frames:
         return None
-    import numpy as np
-
     return tuple(
         int(f) for f in np.unique(
             np.linspace(0, n_frames - 1, max_frames).round().astype(int)))
@@ -972,3 +1157,40 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         tr.write_line(
             f"{case_id + ' [' + params_id + ']':<{width}}" +
             "".join(f"{c:>13}" for c in cells) + reused)
+
+
+@pytest.fixture(autouse=True)
+def _clean_glyco_env(monkeypatch):
+    """No GLYCO_COMPARE_* / colour state leaking between tests."""
+    stale = [k for k in os.environ if k.startswith(ENV_PREFIX)]
+    for key in stale:
+        monkeypatch.delenv(key, raising=False)
+    for key in ("GLYCO_STREAMLIT", "GLYCO_PROGRESS_FILE", "NO_COLOR",
+                "FORCE_COLOR", "CLICOLOR_FORCE"):
+        monkeypatch.delenv(key, raising=False)
+    if stale:  # only then are the cached defaults wrong
+        _parser_defaults.cache_clear()
+    set_color_mode("never")
+    yield
+
+
+@pytest.fixture
+def compare_env(monkeypatch):
+    """Opt-in for tests that set GLYCO_COMPARE_* themselves."""
+    _parser_defaults.cache_clear()
+    yield monkeypatch
+    _parser_defaults.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _restore_warning_logger():
+    """warning_log() installs a process-wide handler; undo it per test."""
+    logger = logging.getLogger("py.warnings")
+    handlers, propagate = logger.handlers[:], logger.propagate
+    yield
+    for handler in logger.handlers:
+        if handler not in handlers:
+            handler.close()
+    logger.handlers[:] = handlers
+    logger.propagate = propagate
+    logging.captureWarnings(False)
