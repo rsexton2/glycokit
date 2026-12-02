@@ -1,7 +1,7 @@
 name: glycokit
 
 channels:
-  - default
+  - conda-forge
 
 dependencies:
   - ca-certificates
