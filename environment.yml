@@ -1,6 +1,8 @@
 name: glycokit
+
 channels:
-  - conda-forge
+  - default
+
 dependencies:
   - ca-certificates
   - certifi
@@ -20,4 +22,3 @@ dependencies:
   - pytest-cov
   - scipy
   - streamlit
-prefix: /home/r2/miniforge3/envs/glycotest
