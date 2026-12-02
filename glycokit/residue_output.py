@@ -30,8 +30,6 @@ from glycokit.console import written
 from glycokit.structure_io import PDB_SUFFIXES, pdb_chain_map, write_pdb
 from glycokit.utils import _fmt_float, _resid_labels, pdb_atom_ids
 
-#: max coordinate difference (A) for a repeated first frame (XTC precision)
-DUPLICATE_ATOL = 0.01
 _RANK_LABELS = {
     "mean": "mean",
     "max": "maximum",
@@ -48,6 +46,72 @@ _TIME_UNITS = (("us", "µs"), ("ns", "ns"), ("ps", "ps"))
 _LINESTYLES = (
     "-", "--", ":", "-.", (0, (5, 1)), (0, (3, 1, 1, 1)), (0, (1, 3)),
     (0, (8, 2, 1, 2)))
+
+#: default figure of the time-series plots
+TIMESERIES_FIGSIZE = (8.0, 4.0)
+TIMESERIES_DPI = 150
+
+
+def timeseries_figure(figsize=TIMESERIES_FIGSIZE):
+    """``(fig, ax, hax)``: the 4:1 series / marginal mosaic of
+    ResidueOutputMixin.plot_timeseries."""
+    import matplotlib.pyplot as plt
+    fig, axs = plt.subplot_mosaic(
+        [["series", "hist"]], width_ratios=(4, 1), sharey=False,
+        layout="constrained", figsize=figsize)
+    return fig, axs["series"], axs["hist"]
+
+
+def part_colors(n):
+    """`n` colours from the axes property cycle."""
+    import matplotlib.pyplot as plt
+    cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    return [cycle[i % len(cycle)] for i in range(n)]
+
+
+def hist_edges(values, width=None, min_bins=10, max_bins=60):
+    """Bin edges of a marginal histogram, limited to the data.
+
+    `width` None: one bin per whole number (discrete counts).
+    Otherwise `width` divided by a whole number k, so the edges of
+    residue_histograms() are kept, with at least `min_bins` and at
+    most `max_bins` bins over the data.
+    """
+    # body of ResidueOutputMixin._hist_edges, with self._stats_bin_width()
+    # -> width, self._plot_min_bins -> min_bins, self._plot_max_bins -> max_bins
+
+
+def marginal_histogram(hax, data, colors, bins, linestyles=None):
+    """Right-margin histogram: one filled histogram for a single data
+    set, overlaid step outlines for several (plot_timeseries' residue
+    case)."""
+    single = len(data) == 1
+    for r, d in enumerate(data):
+        d = np.asarray(d, dtype=float)
+        d = d[np.isfinite(d)]
+        if not d.size:
+            continue
+        hax.hist(
+            d, bins=bins, orientation="horizontal", color=colors[r],
+            linestyle=linestyles[r] if linestyles else "-",
+            histtype="stepfilled" if single else "step",
+            alpha=0.5 if single else 1.0)
+
+
+def stacked_histogram(hax, data, colors, bins):
+    """Right-margin histogram stacked by trajectory part."""
+    data = [np.asarray(d, dtype=float) for d in data]
+    data = [d[np.isfinite(d)] for d in data]
+    if not any(d.size for d in data):
+        return
+    if len(data) > 1:
+        hax.hist(
+            data, bins=bins, orientation="horizontal", stacked=True,
+            histtype="stepfilled", alpha=0.6, color=colors)
+    else:
+        hax.hist(
+            data[0], bins=bins, orientation="horizontal", histtype="stepfilled",
+            alpha=0.6, color=colors[0])
 
 
 def _part_labels(paths):
@@ -540,7 +604,7 @@ class ResidueOutputMixin:
             "duplicates": set(),
         }
         old = int(reader.frame)
-        prev_xyz = prev_t = None
+        prev_xyz = None
         try:
             for i, r in enumerate(readers):
                 info["chain_t0"][i] = reader[int(info["starts"][i])].time
@@ -552,7 +616,7 @@ class ResidueOutputMixin:
                         prev_xyz, ts.positions, rtol=0, atol=DUPLICATE_ATOL)):
                     info["duplicates"].add(i)
                 last = r[r.n_frames - 1]
-                prev_xyz, prev_t = last.positions.copy(), last.time
+                prev_xyz = last.positions.copy()
         finally:
             reader[old]  # pylint: disable=pointless-statement
         return info
@@ -846,36 +910,16 @@ class ResidueOutputMixin:
         raise ValueError(f"x must be 'auto', 'frame' or 'time', got {x!r}")
 
     def _hist_edges(self, values):
-        """Bin edges of a marginal histogram, limited to the data.
+        return hist_edges(
+            values, self._stats_bin_width(), self._plot_min_bins,
+            self._plot_max_bins)
 
-        Integer values (no stats bin width): one bin per whole number.
-        Continuous values: the stats bin width divided by a whole number k,
-        so the edges of residue_histograms() are kept, with at least
-        _plot_min_bins and at most _plot_max_bins bins over the data.
-        """
-        a = np.asarray(values, dtype=float)
-        finite = a[np.isfinite(a)]
-        if not finite.size:
-            return np.array([-0.5, 0.5])
-        lo, hi = float(finite.min()), float(finite.max())
-        width = self._stats_bin_width()  # pylint: disable=assignment-from-none
-        if width is None:  # discrete counts
-            return np.arange(np.floor(lo), np.floor(hi) + 2) - 0.5
+    _part_colors = staticmethod(part_colors)
 
-        width = float(width)
-        span = hi - lo
-        k = 1
-        if span > 0:
-            target = max(1, min(self._plot_min_bins, finite.size))
-            h_auto = float(
-                np.diff(np.histogram_bin_edges(finite, bins="auto"))[0])
-            h = min(h_auto, span / target)
-            k = max(1, int(np.ceil(width / h)))
-            k = min(k, max(1, int(self._plot_max_bins * width / span)))
-        # integer bin indices on the grid width / k, so edges align exactly
-        i0 = int(np.floor(lo * k / width))
-        i1 = int(np.floor(hi * k / width))
-        return np.arange(i0, i1 + 2) * (width / k)
+    @staticmethod
+    def _panel_histogram(hax, y, parts, used, colors, bins):
+        stacked_histogram(
+            hax, [y[parts[s]] for s in used], [colors[s] for s in used], bins)
 
     @staticmethod
     def _reduce_columns(m, reduce):

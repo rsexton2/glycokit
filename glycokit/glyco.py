@@ -35,7 +35,8 @@ from scipy.spatial import cKDTree
 
 from glycokit.config import (
     _BLOCKING_TESTS, _BOX_PREFILTER_EPS, _JOB_ERRORS, _KD_PAD, _LOAD_ERRORS,
-    _SELECTION_ERRORS, _V1_RESNAMES, _V2_RESNAMES, VMD_SCRIPT_NAME,
+    _SELECTION_ERRORS, _V1_RESNAMES, _V2_RESNAMES, RESIDUE_FRAMES_NAME,
+    VMD_SCRIPT_NAME,
 )
 from glycokit.console import (
     diagnostic, error, heading, set_color_mode, style, written,
@@ -135,6 +136,7 @@ class GlycoAnalysis(ResidueOutputMixin, AnalysisBase):
     n_workers: int
     outdir: str
     plot_trajectories: str
+    progress: str = "auto"  # --progress {auto,on,off}
     prot_sel: str
     sasa_env: str | None
     sasa_hetatm: bool
@@ -540,6 +542,11 @@ class GlycoAnalysis(ResidueOutputMixin, AnalysisBase):
             missing from the SASA set get 0.
         :rtype: numpy.ndarray
         """
+        if self._residue_resindices is None:
+            raise RuntimeError(
+                "_run_freesasa() called before the start-residue bookkeeping "
+                "was built; it must run after _residue_resindices is set")
+
         sasa_ag = self._sasa_atoms()
         if len(sasa_ag) == 0:
             self._error("FreeSASA atom set is empty")
@@ -665,10 +672,6 @@ class GlycoAnalysis(ResidueOutputMixin, AnalysisBase):
         if self._verbose:
             print(self.selection_report())
 
-        else:
-            self.residue_areas = self._run_freesasa()
-        self._write_progress(0, self.n_frames, stage="coverage")
-
         prot_sel = self._validated_prot_sel
         gly_sel = self._validated_gly_sel
         block_sel = self._validated_block_sel
@@ -702,6 +705,7 @@ class GlycoAnalysis(ResidueOutputMixin, AnalysisBase):
             )
         else:
             self.residue_areas = self._run_freesasa()
+        self._write_progress(0, self.n_frames, stage="coverage")
 
         # ---------------- residue bookkeeping ----------------
         self._blocker_resindex = np.asarray(self.blocker_atoms.resindices)
@@ -751,6 +755,9 @@ class GlycoAnalysis(ResidueOutputMixin, AnalysisBase):
         self.results.n_blocked_pairs = np.zeros(self.n_frames, dtype=np.int64)
         self.results.mean_blocked_distance = np.full(self.n_frames, np.nan)
         self.results.trajectory_frames = self._analyzed_frames()
+        self.results.frame_times = np.full(self.n_frames, np.nan)
+        self._run_names = self._trajectory_names()
+        self._run_index, self._frame_in_run = self._frame_runs()
 
         self._progress_every = max(1, self.n_frames // 100)
 
@@ -783,6 +790,11 @@ class GlycoAnalysis(ResidueOutputMixin, AnalysisBase):
         """
         k = self._frame_index
         mode, blocking = self._mode, self._blocking
+
+        try:  # some readers have no time; the column stays nan
+            self.results.frame_times[k] = float(self.u.trajectory.ts.time)
+        except (AttributeError, TypeError, ValueError):
+            pass
 
         start_idx = self.surface_start_indices(k)
         self.results.n_surface_residues[k] = len(
@@ -830,6 +842,7 @@ class GlycoAnalysis(ResidueOutputMixin, AnalysisBase):
 
             self.write_bfactors(frame_index=self.bfactor_frame)
             self.write_frame_summary()
+            self.write_residue_frames()
             self.write_residue_csv(frame_index=self.bfactor_frame)
 
             if self.write_excluded:
@@ -1430,6 +1443,61 @@ class GlycoAnalysis(ResidueOutputMixin, AnalysisBase):
     # region Output Helpers
     # ---------------------------------------------------------
 
+    def _trajectory_names(self):
+        """Basename of every -b/--traj file, in reader order."""
+        reader = self.u.trajectory
+        names = getattr(reader, "filenames", None)  # ChainReader
+        if names:
+            return [os.path.basename(str(n)) for n in names]
+        name = getattr(reader, "filename", None)
+        return [os.path.basename(str(name))] if name else [""]
+
+    def _frame_runs(self):
+        """
+        ``(run_index, frame_in_run)`` of every analyzed frame.
+
+        ChainReader maps a global frame to (file, local frame), so
+        several -b/--traj files can be told apart without re-reading the
+        trajectory.  Any other reader is one run.
+        """
+        frames = np.asarray(self._analyzed_frames(), dtype=np.int64)
+        local = getattr(self.u.trajectory, "_get_local_frame", None)
+        index, inside = np.zeros(len(frames), np.int64), frames.copy()
+        if local is not None:
+            for j, f in enumerate(frames):
+                try:
+                    i, lf = local(int(f))
+                except (IndexError, ValueError, TypeError):
+                    continue  # keep the single-run fallback
+                index[j], inside[j] = int(i), int(lf)
+        return index, inside
+
+    def _frame_statistics(self):
+        """Per-frame distribution of the residue glycan counts."""
+        counts = self.all_counts
+        n, n_res = counts.shape
+        if self.skip_sasa:
+            surface = np.ones_like(counts, dtype=bool)
+        else:  # NaN >= cutoff is False, so this also covers missing SASA
+            surface = (self.residue_areas
+                       >= self.area_cutoff)[:, self._prot_atom_res_row]
+        n_surface = surface.sum(axis=1)
+        return {
+            "total_glycan_count":
+            counts.sum(axis=1),
+            "mean_glycan_count":
+            (counts.mean(axis=1) if n_res else np.full(n, np.nan)),
+            "mean_surface_glycan_count":
+            np.where(
+                n_surface > 0,
+                (counts * surface).sum(axis=1) / np.maximum(n_surface, 1),
+                np.nan),
+            "max_glycan_count":
+            (counts.max(axis=1) if n_res else np.zeros(n, np.int64)),
+            "n_counted_residues":
+            np.count_nonzero(counts, axis=1),
+        }
+
     def residue_identity(self):
         """
         (chain, resid+icode, resname) of every ``prot_atoms`` column, exactly as
@@ -1545,25 +1613,48 @@ class GlycoAnalysis(ResidueOutputMixin, AnalysisBase):
         """
         frame_summary.csv: one row per analyzed frame.
 
+        Carries the per-frame glycan-count statistics, the frame time and
+        the -b/--traj file the frame came from, so a finished run can be
+        plotted as a time series (one line per run, or one line per
+        trajectory file) without rerunning it.
+
         :param output: Default ``<outdir>/frame_summary.csv``.
         :type output: str or pathlib.Path or None
-        :return: Path of the written file.
         :rtype: pathlib.Path
         :raises RuntimeError: Before :meth:`run`.
         """
         self._require_run()
         r = self.results
+        stats = self._frame_statistics()
+        names = self._run_names
+
+        def run_name(k):
+            i = int(self._run_index[k])
+            return names[i] if 0 <= i < len(names) else ""
+
         rows = (
             [
                 k,
                 int(tf),
+                _fmt_float(r.frame_times[k]),
+                int(self._run_index[k]),
+                run_name(k),
+                int(self._frame_in_run[k]),
                 int(r.n_surface_residues[k]),
+                int(stats["n_counted_residues"][k]),
+                int(stats["total_glycan_count"][k]),
+                _fmt_float(stats["mean_glycan_count"][k]),
+                _fmt_float(stats["mean_surface_glycan_count"][k]),
+                int(stats["max_glycan_count"][k]),
                 int(r.n_blocked_pairs[k]),
                 _fmt_float(r.mean_blocked_distance[k]),
             ] for k, tf in enumerate(self._analyzed_frames()))
         return self._write_csv(
             output, "frame_summary.csv", [
-                "analyzed_frame", "trajectory_frame", "n_surface_residues",
+                "analyzed_frame", "trajectory_frame", "time", "run_index",
+                "run", "frame_in_run", "n_surface_residues",
+                "n_counted_residues", "total_glycan_count", "mean_glycan_count",
+                "mean_surface_glycan_count", "max_glycan_count",
                 "n_blocked_pairs", "mean_blocked_distance",
             ], [rows], "Frame summary",
         )
@@ -1597,6 +1688,45 @@ class GlycoAnalysis(ResidueOutputMixin, AnalysisBase):
                 "analyzed_frame", "trajectory_frame", *names, "glycan_count",
                 "sasa"
             ], [rows], "Residue summary",
+        )
+
+    def write_residue_frames(self, output=None, chunk=500):
+        """
+        residue_frames.csv: the glycan count of every residue in every
+        analyzed frame (one row per frame, one column per residue).
+
+        The full ``results.glycan_counts`` array; residue_summary.csv
+        holds only the --bfactor-frame frame.  Column labels follow the
+        histogram plots (``chain:RESNAMEresid``).
+
+        :param output: Default ``<outdir>/residue_frames.csv``.
+        :type output: str or pathlib.Path or None
+        :param int chunk: Frames written per batch.
+        :rtype: pathlib.Path
+        :raises RuntimeError: Before :meth:`run`.
+        """
+        self._require_run()
+        labels = [
+            f"{chain}:{resname}{resid}"
+            for chain, resid, resname in self.residue_identity()
+        ]
+        counts = self.all_counts
+        times = self.results.frame_times
+        frames = self._analyzed_frames()
+
+        def batches():
+            for lo in range(0, self.n_frames, chunk):
+                yield (
+                    [
+                        k,
+                        int(frames[k]),
+                        _fmt_float(times[k]), *counts[k].tolist()
+                    ] for k in range(lo, min(lo + chunk, self.n_frames)))
+
+        return self._write_csv(
+            output, RESIDUE_FRAMES_NAME,
+            ["analyzed_frame", "trajectory_frame", "time", *labels], batches(),
+            "Per-residue time series",
         )
 
     def write_excluded_glycan_atoms_csv(
