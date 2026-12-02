@@ -31,7 +31,7 @@ from glycokit.config import (
     VMD_SCRIPT_NAME, _BLOCKING_TESTS, _BOX_PREFILTER_EPS, _KD_PAD,
     _SELECTION_ERRORS, _V1_RESNAMES, _V2_RESNAMES,
 )
-from glycokit.console import diagnostic, heading, style, written
+from glycokit.console import diagnostic, heading, style
 from glycokit.glyco_output import GlycoWriterMixin
 from glycokit.mdafreesasa import FreesasaAnalysis
 from glycokit.progress import write_progress_file
@@ -1504,43 +1504,6 @@ class GlycoAnalysis(GlycoWriterMixin, ResidueOutputMixin, AnalysisBase):
             for c, r, n in zip(chains, resids, resnames)
         ]
 
-    def plot_histograms(self, residues=None, output=None, max_plots=12):
-        """
-        Bar plots of the glycan-count histograms (requires matplotlib).
-
-        :param residues: Indices into ``prot_atoms``; None plots the residues
-            with the widest intervals.
-        :param output: Default ``<outdir>/residue_histograms.png``.
-        :param int max_plots: Maximum number of residues plotted.
-        :rtype: pathlib.Path
-        """
-        import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
-
-        values, hist = self.residue_histograms()
-        stats = self.residue_statistics()
-        if residues is None:
-            residues = np.argsort(stats["width"])[::-1][:max_plots]
-        _, cols = self._identity_columns(self.prot_atoms, atoms=False)
-        n = len(residues)
-        fig, axes = plt.subplots(
-            (n + 3) // 4, min(n, 4), squeeze=False,
-            figsize=(4 * min(n, 4), 3 * ((n + 3) // 4)),
-        )
-        for ax, i in zip(axes.ravel(), residues):
-            ax.bar(values, hist[i], width=0.9)
-            ax.axvline(stats["mode"][i], color="k", lw=1)
-            ax.axvspan(stats["lower"][i], stats["upper"][i], alpha=0.2)
-            ax.set_title(f"{cols[0][i]}:{cols[2][i]}{cols[1][i]}")
-            ax.set_xlabel("glycan count")
-            ax.set_ylabel("frames")
-        for ax in axes.ravel()[n:]:
-            ax.axis("off")
-        fig.tight_layout()
-        output = self._output_path(output, "residue_histograms.png")
-        fig.savefig(output, dpi=150)
-        plt.close(fig)
-        written("Histogram plot", output, base=self.outdir)
-        return output
 
     def _diag(self, *parts):
         """Dimmed diagnostic output, only with -v/--verbose."""

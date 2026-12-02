@@ -14,6 +14,7 @@ file's start).  matplotlib is imported lazily, after prepare_plotting()
 has set the backend.
 """
 
+
 import csv
 import json
 import math
@@ -25,7 +26,9 @@ import numpy as np
 
 from glycokit.config import CONFIG_NAME, FRAME_NAME, X_COLUMNS, Y_COLUMNS
 from glycokit.console import info, warning
-from glycokit.residue_output import ResidueOutputMixin, _time_unit
+from glycokit.output.plots import _time_unit
+from glycokit.residue_output import ResidueOutputMixin
+
 
 #: figure of ResidueOutputMixin.plot_timeseries
 FIGSIZE = (8.0, 4.0)

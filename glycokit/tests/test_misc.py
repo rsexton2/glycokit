@@ -6,13 +6,15 @@ import MDAnalysis as mda
 import numpy as np
 import pytest
 
-from glycokit import cli, residue_output, sasa
+from glycokit import cli, sasa
+from glycokit.output import plots
 from glycokit.config import OUTPUT_FILES
 from glycokit.glyco import GlycoAnalysis
 from glycokit.mdafreesasa import FreesasaAnalysis
-from glycokit.residue_output import (
-    DUPLICATE_ATOL, ResidueOutputMixin, _part_labels, _time_unit,
+from glycokit.output.plots import (
+    DUPLICATE_ATOL, _part_labels, _time_unit,
 )
+from glycokit.residue_output import ResidueOutputMixin
 from glycokit.tests._helpers import (
     HOSTS, LEGACY_PDB, REQUIRED_METHODS, all_axes, chained, chained_timed,
     run_host, same_name_parts,
@@ -360,6 +362,6 @@ def test_duplicate_detection_needs_a_position_copy(tmp_path):
 
 
 def test_duplicate_atol_is_defined_once():
-    source = Path(residue_output.__file__).read_text(encoding="utf-8")
+    source = Path(plots.__file__).read_text(encoding="utf-8")
     assert source.count("\nDUPLICATE_ATOL = ") == 1
     assert DUPLICATE_ATOL == 0.02

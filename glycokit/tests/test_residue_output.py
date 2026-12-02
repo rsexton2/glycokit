@@ -6,7 +6,7 @@ import MDAnalysis as mda
 import numpy as np
 import pytest
 
-from glycokit import residue_output as ro
+from glycokit.output import plots
 from glycokit.mdafreesasa import FreesasaAnalysis
 from glycokit.residue_output import ResidueOutputMixin
 
@@ -405,14 +405,14 @@ def test_reduce_columns():
         (["x.xtc", None], (["run_1", "run_2"], True)),
     ])
 def test_part_labels(paths, expected):
-    assert ro._part_labels(paths) == expected
+    assert plots._part_labels(paths) == expected
 
 
 @pytest.mark.parametrize(
     "span, label, factor",
     [(2e6, "µs", 1e-6), (5000, "ns", 1e-3), (10, "ps", 1.0), (0.5, "ps", 1.0)])
 def test_time_unit(span, label, factor):
-    f, lab = ro._time_unit(span)
+    f, lab = plots._time_unit(span)
     assert lab == label and f == pytest.approx(factor)
 
 
@@ -420,7 +420,7 @@ def test_time_unit(span, label, factor):
     "values, default, expected",
     [([np.nan, 2.0, np.inf], 0.0, 2.0), ([], 0.0, 0.0), ([np.nan], 1.0, 1.0)])
 def test_finite_max(values, default, expected):
-    assert ro._finite_max(values, default) == expected
+    assert plots._finite_max(values, default) == expected
 
 
 @pytest.mark.parametrize(
@@ -429,7 +429,7 @@ def test_finite_max(values, default, expected):
         (NS(units=None), False), (NS(), False)
     ])
 def test_reader_has_time(reader, expected):
-    assert ro._reader_has_time(reader) is expected
+    assert plots._reader_has_time(reader) is expected
 
 
 def _two_parts(raw_t0, duplicates=()):
@@ -493,7 +493,7 @@ def test_plot_x(four_atoms):
 
 def test_hist_edges_discrete():
     """Fails while hist_edges has no body (returns None)."""
-    edges = ro.hist_edges(np.array([0, 1, 1, 4]))
+    edges = plots.hist_edges(np.array([0, 1, 1, 4]))
     assert edges is not None, "hist_edges returns None"
     edges = np.asarray(edges, dtype=float)
     assert edges[0] <= 0 and edges[-1] >= 4
@@ -502,7 +502,7 @@ def test_hist_edges_discrete():
 
 def test_hist_edges_keep_statistics_bins():
     """Edges are width / k (k whole), aligned to the statistics bins."""
-    edges = ro.hist_edges(np.linspace(0, 100, 50), width=5.0)
+    edges = plots.hist_edges(np.linspace(0, 100, 50), width=5.0)
     assert edges is not None, "hist_edges returns None"
     edges = np.asarray(edges, dtype=float)
     step = np.diff(edges)
@@ -526,22 +526,22 @@ class FakeAx:
 
 def test_stacked_histogram():
     hax = FakeAx()
-    ro.stacked_histogram(hax, [[np.nan], [np.nan]], ["r", "b"], 5)
+    plots.stacked_histogram(hax, [[np.nan], [np.nan]], ["r", "b"], 5)
     assert hax.calls == []
-    ro.stacked_histogram(hax, [[1, np.nan], [2]], ["r", "b"], 5)
+    plots.stacked_histogram(hax, [[1, np.nan], [2]], ["r", "b"], 5)
     (data, ), kw = hax.calls[0]
     assert kw["stacked"] is True and kw["color"] == ["r", "b"]
     assert [list(d) for d in data] == [[1.0], [2.0]]
-    ro.stacked_histogram(hax, [[3]], ["g"], 5)
+    plots.stacked_histogram(hax, [[3]], ["g"], 5)
     assert hax.calls[1][1]["color"] == "g"
 
 
 def test_marginal_histogram():
     hax = FakeAx()
-    ro.marginal_histogram(hax, [[1, 2]], ["r"], 5)
+    plots.marginal_histogram(hax, [[1, 2]], ["r"], 5)
     assert hax.calls[0][1]["histtype"] == "stepfilled"
     hax = FakeAx()
-    ro.marginal_histogram(
+    plots.marginal_histogram(
         hax, [[1], [np.nan], [2]], ["r", "g", "b"], 5,
         linestyles=["-", "--", ":"])
     assert [kw["color"]
@@ -569,7 +569,7 @@ def plot_host(four_atoms, tmp_path):
 
 def test_part_colors_cycle(plt):  # pylint: disable=unused-argument,redefined-outer-name
     cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    colors = ro.part_colors(len(cycle) + 1)
+    colors = plots.part_colors(len(cycle) + 1)
     assert colors[:len(cycle)] == cycle and colors[-1] == cycle[0]
 
 
