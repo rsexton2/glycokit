@@ -77,8 +77,27 @@ def hist_edges(values, width=None, min_bins=10, max_bins=60):
     residue_histograms() are kept, with at least `min_bins` and at
     most `max_bins` bins over the data.
     """
-    # body of ResidueOutputMixin._hist_edges, with self._stats_bin_width()
-    # -> width, self._plot_min_bins -> min_bins, self._plot_max_bins -> max_bins
+    a = np.asarray(values, dtype=float)
+    finite = a[np.isfinite(a)]
+    if not finite.size:
+        return np.array([-0.5, 0.5])
+    lo, hi = float(finite.min()), float(finite.max())
+    if width is None:  # discrete counts
+        return np.arange(np.floor(lo), np.floor(hi) + 2) - 0.5
+
+    width = float(width)
+    span = hi - lo
+    k = 1
+    if span > 0:
+        target = max(1, min(min_bins, finite.size))
+        h_auto = float(np.diff(np.histogram_bin_edges(finite, bins="auto"))[0])
+        h = min(h_auto, span / target)
+        k = max(1, int(np.ceil(width / h)))
+        k = min(k, max(1, int(max_bins * width / span)))
+    # integer bin indices on the grid width / k, so edges align exactly
+    i0 = int(np.floor(lo * k / width))
+    i1 = int(np.floor(hi * k / width))
+    return np.arange(i0, i1 + 2) * (width / k)
 
 
 def marginal_histogram(hax, data, colors, bins, linestyles=None):
@@ -743,12 +762,6 @@ class ResidueOutputMixin:
             path, path.name, ["label", "file", "n_frames"], [rows],
             "Trajectory run labels")
 
-    @staticmethod
-    def _part_colors(n):
-        import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
-        cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-        return [cycle[i % len(cycle)] for i in range(n)]
-
     def top_residues(self, n=9, rank="mean", *, values=None, keep=None):
         """Column indices of the ``n`` residues with the highest ``rank``
         over the analysed frames (``keep``: frames to use)."""
@@ -917,11 +930,6 @@ class ResidueOutputMixin:
     _part_colors = staticmethod(part_colors)
 
     @staticmethod
-    def _panel_histogram(hax, y, parts, used, colors, bins):
-        stacked_histogram(
-            hax, [y[parts[s]] for s in used], [colors[s] for s in used], bins)
-
-    @staticmethod
     def _reduce_columns(m, reduce):
         """Per-frame sum or mean over columns; NaN where no value is finite."""
         finite = np.isfinite(m)
@@ -1067,6 +1075,7 @@ class ResidueOutputMixin:
 
         output = self._output_path(output, self._timeseries_plot_name)
         fig.savefig(output, dpi=dpi)
+        self._write_run_labels(axis, output)
         plt.close(fig)
         written("Time series plot", output, base=self.outdir or ".")
         return output

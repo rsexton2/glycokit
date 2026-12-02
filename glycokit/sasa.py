@@ -29,8 +29,6 @@ def planned_outputs(args):
         names.append(ATOM_AREAS_NAME)
     if args.write_stats or args.write_chimerax:
         names.extend(STATS_NAMES)
-    if args.write_vmd:
-        names.append(VMD_NAME)
     if args.write_chimerax:
         names.append(CHIMERAX_NAME)
     if args.write_vmd:
