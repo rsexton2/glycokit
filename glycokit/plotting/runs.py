@@ -24,7 +24,10 @@ from pathlib import Path
 
 import numpy as np
 
-from glycokit.config import CONFIG_NAME, FRAME_NAME, X_COLUMNS, Y_COLUMNS
+from glycokit.config import (
+    CONFIG_NAME, FRAME_TABLES, SASA_FRAME_NAME, SASA_Y_COLUMNS, X_COLUMNS,
+    Y_COLUMNS,
+)
 from glycokit.console import info, warning
 from glycokit.output.plots import _time_unit
 from glycokit.residue_output import ResidueOutputMixin
@@ -44,13 +47,22 @@ Y_LABELS = {
     "n_surface_residues": "surface residues",
     "n_blocked_pairs": "blocked pairs",
     "mean_blocked_distance": "blocked pair distance (A)",
+    "mean_residue_sasa": "residue SASA (mean, Å²)",
+    "total_sasa": "SASA (total, Å²)",
+    "max_residue_sasa": "residue SASA (largest, Å²)",
+    "n_exposed_residues": "exposed residues",
+    "exposed_fraction": "exposed fraction",
+    "n_buried_residues": "buried residues",
+    "polar_sasa": "polar SASA (Å²)",
+    "apolar_sasa": "apolar SASA (Å²)",
 }
 #: whole-number columns: one histogram bin per value while the range is
 #: narrow enough (n_surface_residues spans hundreds, so it is capped)
 _INTEGER_COLUMNS = frozenset(
     {
         "total_glycan_count", "max_glycan_count", "n_counted_residues",
-        "n_surface_residues", "n_blocked_pairs",
+        "n_surface_residues", "n_blocked_pairs", "n_exposed_residues",
+        "n_buried_residues",
     })
 #: marginal histogram bins.  residue_output's 10..60 is far too many for
 #: a frame summary, which holds one sample per analyzed frame.
@@ -63,8 +75,8 @@ HIST_MAX_BINS = 20
 _UNINTERESTING = frozenset(
     {
         # top level of run_config.json
-        "program", "versions", "device", "trajectory_frames",
-        "effective_selections",
+        "program", "versions", "device", "trajectory_frames", "parameters",
+        "effective_selections", "trajectory_files",
         # selections (flattened out of "parameters")
         "prot_sel", "gly_sel", "block_sel", "sasa_env",
         # paths and plumbing
@@ -86,6 +98,7 @@ class Series:
     column: str = ""  # y column the values came from
     parts: int = 1  # -b/--traj files in this run's table
     times: list = field(default_factory=list)
+    x_column: str = ""  # column the x values came from (sets the x label)
 
 
 # ---------------------------------------------------------------- discovery
@@ -95,10 +108,13 @@ def _csv_names(outdir):
     return sorted({p.name for p in Path(outdir).rglob("*.csv")})
 
 
-def find_tables(outdir, name=FRAME_NAME):
+def find_tables(outdir, names=FRAME_TABLES):
     """
-    Every `name` below `outdir`, in path order.
+    The frame table(s) below `outdir`: every file of the first name in
+    `names` that is present, in path order.
 
+    glyco run writes frame_summary.csv and glyco sasa writes
+    frame_sasa.csv; a directory with both reads the glyco one.
     --indir writes one subfolder per structure, each with its own table,
     so a run directory can hold several.
 
@@ -108,16 +124,17 @@ def find_tables(outdir, name=FRAME_NAME):
     outdir = Path(outdir)
     if not outdir.is_dir():
         raise FileNotFoundError(f"not a directory: {outdir}")
-    direct = outdir / name
-    if direct.is_file():
-        return [direct]
-    found = sorted(p for p in outdir.rglob(name) if p.is_file())
-    if not found:
-        raise FileNotFoundError(
-            f"{outdir}: no {name}; the directory contains "
-            f"{_csv_names(outdir) or 'no CSV files'}. Check that the run "
-            f"finished")
-    return found
+    for name in names:
+        direct = outdir / name
+        if direct.is_file():
+            return [direct]
+        found = sorted(p for p in outdir.rglob(name) if p.is_file())
+        if found:
+            return found
+    raise FileNotFoundError(
+        f"{outdir}: no {' or '.join(names)}; the directory contains "
+        f"{_csv_names(outdir) or 'no CSV files'}. Check that the run "
+        f"finished")
 
 
 def read_config(outdir):
@@ -235,16 +252,27 @@ def _rows(path):
 # -------------------------------------------------------------- x handling
 
 
-def _group_by_run(rows):
+def _part_name(index, files):
+    """Legend name of the -b/--traj file ``index``: its file name if the
+    run recorded it (run_config.json "trajectory_files"), else its number.
+    """
+    if 0 <= index < len(files) and files[index]:
+        return files[index]
+    return f"part {index + 1}"
+
+
+def _group_by_run(rows, files=()):
     """Contiguous groups of rows sharing a -b/--traj file, in order.
 
+    :param files: Trajectory file names by run_index (may be empty).
     :rtype: list[tuple[str, list]]
     """
     out, key = [], object()
     for row in rows:
         this = row.get("run_index")
         if this != key:
-            out.append((row.get("run") or f"run_{this}", []))
+            index = int(float(this)) if _number(this) == _number(this) else 0
+            out.append((_part_name(index, files), []))
             key = this
         out[-1][1].append(row)
     return out
@@ -301,13 +329,23 @@ def _concatenate_times(groups):
     return out
 
 
-def x_label(x, trajectories, series, multi):
-    """
-    ``(factor, label)`` of the x axis, worded like PlotAxis.label.
+#: columns whose values are frame numbers
+_FRAME_COLUMNS = frozenset(
+    {"trajectory_frame", "analyzed_frame", "frame_in_run"})
 
+
+def x_label(column, trajectories, series, multi):
+    """
+    ``(factor, label)`` of the x axis for the x column ``column``, worded
+    like PlotAxis.label. Only the ``time`` column gets a time unit; any
+    other column that is not a frame number is labelled with its name.
+
+    :param str column: :attr:`Series.x_column` of the series.
     :rtype: tuple[float, str]
     """
-    if x != "time":
+    if column != "time":
+        if column not in _FRAME_COLUMNS:
+            return 1.0, column or "value"
         if multi and trajectories == "separate":
             return 1.0, "frame within segment"
         if multi:
@@ -343,8 +381,13 @@ def _read_table(table, label, cfg):
     if not rows:
         warning(f"{label}: {table.name} has no rows; skipped")
         return []
-    yc = _column(header, cfg.y_column, Y_COLUMNS, "y", table)
-    groups = (_group_by_run(rows) if "run_index" in header else [("", rows)])
+    y_names = SASA_Y_COLUMNS if table.name == SASA_FRAME_NAME else Y_COLUMNS
+    yc = _column(header, cfg.y_column, y_names, "y", table)
+    xc = _column(header, cfg.x_column, X_COLUMNS[cfg.x], "x", table)
+    is_time = xc == "time"  # --x time, or --x-column time
+    files = read_config(table.parent).get("trajectory_files") or ()
+    groups = (_group_by_run(rows, files) if "run_index" in header
+              else [("", rows)])
     n_parts = len(groups)
     if len(rows) == 1:
         warning(
@@ -353,19 +396,17 @@ def _read_table(table, label, cfg):
             f"analyzed frame)")
 
     if cfg.plot_trajectories == "separate" and n_parts > 1:
-        local = "frame_in_run" if "frame_in_run" in header else None
-        if cfg.x == "time":
-            t0 = {}
-            for name, part in groups:
-                finite = [
-                    v for v in (_number(r.get("time")) for r in part)
-                    if math.isfinite(v)
-                ]
-                t0[name] = finite[0] if finite else 0.0
+        # frame_in_run restarts with every file: the default frame axis
+        local = ("frame_in_run" if "frame_in_run" in header
+                 and cfg.x_column is None and not is_time else None)
         out = []
         for name, part in groups:
-            if cfg.x == "time":
-                xs = [_number(r.get("time")) - t0[name] for r in part]
+            raw = [_number(r.get(xc)) for r in part]
+            if is_time or cfg.x_column is not None:
+                # each segment starts at 0 on the chosen axis
+                finite = [v for v in raw if math.isfinite(v)]
+                origin = finite[0] if finite else 0.0
+                xs = [v - origin for v in raw]
             elif local is not None:
                 xs = [_number(r[local]) for r in part]
             else:
@@ -373,7 +414,7 @@ def _read_table(table, label, cfg):
             out.append(
                 Series(
                     f"{label}:{name}", xs, [_number(r[yc]) for r in part],
-                    run=label, column=yc, parts=n_parts))
+                    run=label, column=yc, parts=n_parts, x_column=xc))
         return out
 
     if n_parts > 1:
@@ -383,16 +424,15 @@ def _read_table(table, label, cfg):
         warning(f"{label}: no frames left after deduplication; skipped")
         return []
 
-    if cfg.x == "time" and n_parts > 1 and cfg.x_column is None:
+    if is_time and n_parts > 1:
         xs = _concatenate_times(
-            [[_number(r.get("time")) for r in part] for _, part in groups])
+            [[_number(r.get(xc)) for r in part] for _, part in groups])
     else:
-        xc = _column(header, cfg.x_column, X_COLUMNS[cfg.x], "x", table)
         xs = [_number(r[xc]) for r in flat]
     return [
         Series(
             label, xs, [_number(r[yc]) for r in flat], run=label, column=yc,
-            parts=n_parts)
+            parts=n_parts, x_column=xc)
     ]
 
 
@@ -471,7 +511,8 @@ def bin_width(
     :rtype: float or None
     """
     per_run = [np.asarray(s.y, dtype=float) for s in series]
-    per_run = [a[np.isfinite(a)] for a in per_run if a.size]
+    per_run = [a[np.isfinite(a)] for a in per_run]
+    per_run = [a for a in per_run if a.size]  # all-NaN runs have no bins
     if not per_run:
         return None
     vals = np.concatenate(per_run)

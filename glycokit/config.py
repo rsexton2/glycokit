@@ -108,6 +108,10 @@ def _compare_default(name):
 # glyco plot (plotting/runs.py): names of the per-run tables and the plot columns
 #: per-frame table written by every run (GlycoAnalysis.write_frame_summary)
 FRAME_NAME = "frame_summary.csv"
+#: per-frame table written by glyco sasa (FreesasaAnalysis)
+SASA_FRAME_NAME = "frame_sasa.csv"
+#: per-frame tables glyco plot reads, the glyco one first
+FRAME_TABLES = (FRAME_NAME, SASA_FRAME_NAME)
 #: parameters, analyzed frames and package versions of a run
 CONFIG_NAME = "run_config.json"
 #: this module's own output
@@ -118,6 +122,12 @@ Y_COLUMNS = (
     "mean_surface_glycan_count", "mean_glycan_count", "total_glycan_count",
     "max_glycan_count", "n_counted_residues", "n_surface_residues",
     "n_blocked_pairs", "mean_blocked_distance",
+)
+#: y columns of SASA_FRAME_NAME, preferred first
+SASA_Y_COLUMNS = (
+    "mean_residue_sasa", "total_sasa", "max_residue_sasa",
+    "n_exposed_residues", "exposed_fraction", "n_buried_residues",
+    "polar_sasa", "apolar_sasa",
 )
 
 #: x columns per --x

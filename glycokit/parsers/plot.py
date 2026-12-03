@@ -6,7 +6,10 @@ plot_runs_parser: options of glyco plot.
 from glycokit._cli_common import (
     add_color, add_option, add_plot_trajectories, glyco_parser,
 )
-from glycokit.config import FRAME_NAME, PLOT_RUNS_NAME, X_COLUMNS, Y_COLUMNS
+from glycokit.config import (
+    FRAME_NAME, PLOT_RUNS_NAME, SASA_FRAME_NAME, SASA_Y_COLUMNS, X_COLUMNS,
+    Y_COLUMNS,
+)
 
 
 def plot_runs_parser():
@@ -16,7 +19,8 @@ def plot_runs_parser():
         "one figure.", "example:\n"
         "  glyco plot-runs glyco_a glyco_b -o compare.png\n"
         "  glyco plot-runs runs/dc* --label-by params --x time\n"
-        "  glyco plot-runs runs/* --plot-trajectories separate\n",
+        "  glyco plot-runs runs/* --plot-trajectories separate\n"
+        "  glyco plot-runs sasa_a sasa_b --x-column time -o sasa.png\n",
     )
     parser.add_argument(
         "outdirs", nargs="+", metavar="OUTDIR",
@@ -29,8 +33,10 @@ def plot_runs_parser():
         f"axis (default: the first recognised column)", dest="x_column",
         default=None, metavar="NAME")
     add_option(
-        parser, ("--y-column", ), f"column of {FRAME_NAME} used as the y "
-        f"axis (default: {Y_COLUMNS[0]})", dest="y_column", default=None,
+        parser, ("--y-column", ), f"column of {FRAME_NAME} or "
+        f"{SASA_FRAME_NAME} used as the y axis (default: {Y_COLUMNS[0]} for "
+        f"glyco runs, {SASA_Y_COLUMNS[0]} for glyco sasa runs)",
+        dest="y_column", default=None,
         metavar="NAME")
     add_plot_trajectories(parser)
     add_option(

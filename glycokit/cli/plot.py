@@ -33,7 +33,8 @@ def _run_plot(argv=None):
         series = load_runs(cfg.outdirs, cfg)
         column = series[0].column
         multi = max(s.parts for s in series) > 1
-        factor, xlabel = x_label(cfg.x, cfg.plot_trajectories, series, multi)
+        factor, xlabel = x_label(
+            series[0].x_column, cfg.plot_trajectories, series, multi)
         if factor != 1.0:
             for s in series:
                 s.x = [v * factor for v in s.x]
