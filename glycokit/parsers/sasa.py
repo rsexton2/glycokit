@@ -39,6 +39,9 @@ def sasa_parser():
     add_shared_option(
         sasa, "PROBE", "probe radius passed to FreeSASA (in Angstrom)",
         default=1.4)
+    add_shared_option(
+        sasa, "AREA_CUTOFF", "residue SASA (A^2) at or above which a residue "
+        "counts as exposed in frame_sasa.csv", default=30.0)
     add_option(
         sasa, ("--write-atom-areas", ),
         "also store per-atom areas (sasa_atom_areas.npy)",

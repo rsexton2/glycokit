@@ -61,7 +61,8 @@ def _run_sasa(argv=None):
             fsa = FreesasaAnalysis(
                 ag, args.sasa_probe, outdir=outdir,
                 keep_atom_areas=args.write_atom_areas,
-                stats_bin_width=args.stats_bin_width)
+                stats_bin_width=args.stats_bin_width,
+                area_cutoff=args.area_cutoff)
         except RuntimeError as e:  # e.g. an atom without a radius
             parser.error(str(e))
 
@@ -92,6 +93,7 @@ def _run_sasa(argv=None):
             label="SASA B-factors")
         fsa.write_residue_sasa_csv(frame_index=args.bfactor_frame)
         fsa.write_frame_sasa_csv()
+        fsa.write_run_config(selection=args.selection)
 
         stats_pdb = None
         if args.write_stats:

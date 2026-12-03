@@ -7,7 +7,7 @@ configuration.  Shared writers (B-factors, statistics, histograms, scripts)
 come from glycokit.output.
 
 Host requirements (besides ResidueOutputMixin's): the analysis state set
-by run()/_prepare() -- ``_run_names``, ``_run_index``, ``_frame_in_run``
+by run()/_prepare() -- ``_run_index``, ``_frame_in_run``
 (per-frame run bookkeeping), ``bfactor_frame``, ``parameters`` and the
 blocker/excluded data of the last frame.
 """
@@ -80,9 +80,10 @@ class GlycoWriterMixin:
         frame_summary.csv: one row per analyzed frame.
 
         Carries the per-frame glycan-count statistics, the frame time and
-        the -b/--traj file the frame came from, so a finished run can be
-        plotted as a time series (one line per run, or one line per
-        trajectory file) without rerunning it.
+        the -b/--traj file the frame came from (``run_index`` and
+        ``frame_in_run``; the file names are in run_config.json), so a
+        finished run can be plotted as a time series (one line per run, or
+        one line per trajectory file) without rerunning it.
 
         :param output: Default ``<outdir>/frame_summary.csv``.
         :type output: str or pathlib.Path or None
@@ -92,11 +93,6 @@ class GlycoWriterMixin:
         self._require_run()
         r = self.results
         stats = self._frame_statistics()
-        names = self._run_names
-
-        def run_name(k):
-            i = int(self._run_index[k])
-            return names[i] if 0 <= i < len(names) else ""
 
         rows = (
             [
@@ -104,7 +100,6 @@ class GlycoWriterMixin:
                 int(tf),
                 _fmt_float(r.frame_times[k]),
                 int(self._run_index[k]),
-                run_name(k),
                 int(self._frame_in_run[k]),
                 int(r.n_surface_residues[k]),
                 int(stats["n_counted_residues"][k]),
@@ -118,7 +113,7 @@ class GlycoWriterMixin:
         return self._write_csv(
             output, "frame_summary.csv", [
                 "analyzed_frame", "trajectory_frame", "time", "run_index",
-                "run", "frame_in_run", "n_surface_residues",
+                "frame_in_run", "n_surface_residues",
                 "n_counted_residues", "total_glycan_count", "mean_glycan_count",
                 "mean_surface_glycan_count", "max_glycan_count",
                 "n_blocked_pairs", "mean_blocked_distance",
@@ -310,6 +305,7 @@ class GlycoWriterMixin:
                 for n in self._param_names
             },
             "trajectory_frames": self._analyzed_frames().tolist(),
+            "trajectory_files": self._trajectory_names(),
             "versions": _package_versions(),
             "device": self._device,
         }

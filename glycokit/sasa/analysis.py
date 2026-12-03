@@ -7,6 +7,7 @@ executable assigns them with its default options. Frames can be computed in
 parallel (:meth:`FreesasaAnalysis.run_parallel`).
 """
 
+import json
 import warnings
 from itertools import repeat
 
@@ -23,7 +24,8 @@ from glycokit.progress import (
 )
 from glycokit.residue_output import ResidueOutputMixin
 from glycokit.viewers.structure_io import pdb_chain_map
-from glycokit.utils import _fmt_float, resolve_workers
+from glycokit.console import written
+from glycokit.utils import _fmt_float, _package_versions, resolve_workers
 
 freesasa.setVerbosity(1)
 
@@ -111,6 +113,12 @@ def _optional_attr(group, attribute, default):
         return [default] * len(group)
 
 
+#: residues counted as apolar in the polar / apolar SASA split of
+#: frame_sasa.csv (all others count as polar)
+APOLAR_RESIDUES = frozenset({
+    "ALA", "GLY", "ILE", "LEU", "MET", "PHE", "PRO", "TRP", "VAL"})
+
+
 class FreesasaAnalysis(ResidueOutputMixin, AnalysisBase):
     """
     FreeSASA solvent-accessible surface area for every frame of a trajectory.
@@ -185,7 +193,7 @@ class FreesasaAnalysis(ResidueOutputMixin, AnalysisBase):
 
     def __init__(
             self, ag, probe_radius, keep_atom_areas=False, *, n_threads=1,
-            outdir=None, stats_bin_width=5.0):
+            outdir=None, stats_bin_width=5.0, area_cutoff=30.0):
         super().__init__(ag.universe.trajectory)
         self.ag = ag
         self.outdir = outdir
@@ -198,6 +206,10 @@ class FreesasaAnalysis(ResidueOutputMixin, AnalysisBase):
             raise ValueError(
                 f"stats_bin_width must be positive, got {stats_bin_width}")
         self.stats_bin_width = float(stats_bin_width)
+
+        if not area_cutoff > 0:  # pylint: disable=unnecessary-negation
+            raise ValueError(f"area_cutoff must be positive, got {area_cutoff}")
+        self.area_cutoff = float(area_cutoff)  # a residue is exposed at >= this
 
         # Populated by _setup_atoms below.
         self._atom_names = None
@@ -326,16 +338,105 @@ class FreesasaAnalysis(ResidueOutputMixin, AnalysisBase):
             ["analyzed_frame", "trajectory_frame", *names, "sasa"], [rows],
             "Residue SASA")
 
+    def _residue_area_statistics(self):
+        """
+        Per-frame statistics of the residue areas, for frame_sasa.csv.
+
+        A residue is exposed when its area is at least ``area_cutoff`` and
+        buried when its area is 0. The polar / apolar split follows
+        :data:`APOLAR_RESIDUES`.
+
+        :rtype: dict[str, numpy.ndarray]
+        """
+        areas = np.asarray(self.results.residue_areas, dtype=float)
+        n = areas.shape[0]
+        n_res = areas.shape[1]
+        apolar = np.isin(self.ag[self._first_atom].resnames, sorted(
+            APOLAR_RESIDUES))
+        if n_res:
+            mean, biggest = areas.mean(axis=1), areas.max(axis=1)
+        else:
+            mean, biggest = np.full(n, np.nan), np.zeros(n)
+        n_exposed = np.count_nonzero(areas >= self.area_cutoff, axis=1)
+        return {
+            "mean_residue_sasa": mean,
+            "max_residue_sasa": biggest,
+            "n_exposed_residues": n_exposed,
+            "exposed_fraction": (n_exposed / n_res if n_res
+                                 else np.full(n, np.nan)),
+            "n_buried_residues": np.count_nonzero(areas <= 0, axis=1),
+            "polar_sasa": areas[:, ~apolar].sum(axis=1),
+            "apolar_sasa": areas[:, apolar].sum(axis=1),
+        }
+
     def write_frame_sasa_csv(self, output=None):
-        """frame_sasa.csv: total SASA of every analyzed frame."""
+        """
+        frame_sasa.csv: one row per analyzed frame, all numeric so that
+        ``numpy.loadtxt(path, delimiter=",", skiprows=1)`` reads it.
+
+        Columns: frame indices, ``time``, the run of each frame
+        (``run_index``, ``frame_in_run``; the file name is not written), the
+        total SASA, the residue SASA statistics (mean, maximum, exposed and
+        buried counts, exposed fraction), and the polar and apolar SASA.
+        """
         self._require_run()
-        rows = (
-            [k, int(tf), _fmt_float(a)] for k, (tf, a) in enumerate(
-                zip(self._analyzed_frames(), self.results.total_area)))
+        stats = self._residue_area_statistics()
+        run_index, frame_in_run = self._frame_runs()
+        frames = self._analyzed_frames()
+        names = [
+            "analyzed_frame", "trajectory_frame", "time", "run_index",
+            "frame_in_run", "total_sasa", "mean_residue_sasa",
+            "max_residue_sasa", "n_exposed_residues", "exposed_fraction",
+            "n_buried_residues", "polar_sasa", "apolar_sasa",
+        ]
+
+        def rows():
+            for k in range(self.n_frames):
+                yield [
+                    k, int(frames[k]),
+                    _fmt_float(self.results.frame_times[k]),
+                    int(run_index[k]), int(frame_in_run[k]),
+                    _fmt_float(self.results.total_area[k]),
+                    _fmt_float(stats["mean_residue_sasa"][k]),
+                    _fmt_float(stats["max_residue_sasa"][k]),
+                    int(stats["n_exposed_residues"][k]),
+                    _fmt_float(stats["exposed_fraction"][k]),
+                    int(stats["n_buried_residues"][k]),
+                    _fmt_float(stats["polar_sasa"][k]),
+                    _fmt_float(stats["apolar_sasa"][k]),
+                ]
+
         return self._write_csv(
-            output, "frame_sasa.csv",
-            ["analyzed_frame", "trajectory_frame", "total_sasa"], [rows],
-            "Frame SASA")
+            output, "frame_sasa.csv", names, [rows()], "Frame SASA")
+
+    def write_run_config(self, selection=None, output=None):
+        """
+        run_config.json: the parameters, the analyzed frames and the
+        -b/--traj file names, so ``glyco plot`` can label runs and the
+        frame table needs no file-name column.
+
+        :param str selection: The ``--sel`` text, if known.
+        :param output: Default ``<outdir>/run_config.json``.
+        :rtype: pathlib.Path
+        """
+        self._require_run()
+        output = self._output_path(output, "run_config.json")
+        config = {
+            "program": "glyco sasa (FreeSASA)",
+            "parameters": {
+                "probe_radius": self.probe_radius,
+                "area_cutoff": self.area_cutoff,
+                "stats_bin_width": self.stats_bin_width,
+                "selection": selection or "",
+            },
+            "trajectory_frames": self._analyzed_frames().tolist(),
+            "trajectory_files": self._trajectory_names(),
+            "versions": _package_versions(),
+        }
+        output.write_text(
+            json.dumps(config, indent=2, default=str), encoding="utf-8")
+        written("Run configuration", output, base=self.outdir or ".")
+        return output
 
     # -- setup -------------------------------------------------------------
 
@@ -390,6 +491,7 @@ class FreesasaAnalysis(ResidueOutputMixin, AnalysisBase):
         self.results = Results()
         self.results.residue_areas = np.zeros([self.n_frames, n_res])
         self.results.total_area = np.zeros([self.n_frames])
+        self.results.frame_times = np.full(self.n_frames, np.nan)
         if self.keep_atom_areas:
             self.results.atom_areas = np.zeros([self.n_frames, self.ag.n_atoms])
 
@@ -653,6 +755,11 @@ class FreesasaAnalysis(ResidueOutputMixin, AnalysisBase):
 
         self.results.residue_areas[self._frame_index, :] = residue_areas
         self.results.total_area[self._frame_index] = result.totalArea()
+        try:  # some readers have no time; the column stays nan
+            self.results.frame_times[self._frame_index] = float(
+                self.u.trajectory.ts.time)
+        except (AttributeError, TypeError, ValueError):
+            pass
 
         if self.keep_atom_areas:
             if len(atom_areas) != self.ag.n_atoms:
@@ -689,6 +796,7 @@ class FreesasaAnalysis(ResidueOutputMixin, AnalysisBase):
         lookup = {
             "residue_areas": ResultsGroup.ndarray_vstack,  # (frames, residues)
             "total_area": ResultsGroup.ndarray_hstack,  # (frames,)
+            "frame_times": ResultsGroup.ndarray_hstack,  # (frames,)
         }
         if self.keep_atom_areas:
             lookup["atom_areas"] = ResultsGroup.ndarray_vstack

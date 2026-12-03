@@ -51,7 +51,16 @@ class StatisticsMixin:
         ``(values, hist)``: ``hist[i, b]`` is the number of analyzed frames in
         which column ``i`` falls into bin ``b`` (bin value ``values[b]``).
         Non-finite values are ignored. Both arrays are read-only.
+
+        With the default ``values`` the result is computed once and kept in
+        ``results.count_values`` / ``results.residue_histograms``; every
+        later call returns those same arrays.
         """
+        self._require_run()
+        results = getattr(self, "results", None)  # hosts without run state
+        stored = getattr(results, "residue_histograms", None)
+        if values is None and stored is not None:
+            return results.count_values, stored
         m = self._stats_matrix(values)
         idx, finite, centres = self._bin_index(m)
         n_cols, nb = m.shape[1], len(centres)
@@ -61,6 +70,9 @@ class StatisticsMixin:
                                                           nb).astype(np.int64)
         centres.flags.writeable = False
         hist.flags.writeable = False
+        if values is None and results is not None:
+            results.count_values = centres
+            results.residue_histograms = hist
         return centres, hist
 
     def residue_statistics(self, values=None, level=0.95):

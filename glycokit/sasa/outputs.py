@@ -12,7 +12,7 @@ from glycokit.viewers import scripts as vs
 
 OUTPUT_NAMES = (
     "sasa_bfactors.pdb", "sasa_bfactors.npy", "residue_sasa.csv",
-    "frame_sasa.csv")
+    "frame_sasa.csv", "run_config.json")
 ATOM_AREAS_NAME = "sasa_atom_areas.npy"
 STATS_NAMES = (
     "sasa_histograms.csv", "sasa_statistics.csv", "sasa_bfactors_stats.pdb")

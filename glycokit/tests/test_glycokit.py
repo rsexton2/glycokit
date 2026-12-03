@@ -226,8 +226,12 @@ def pdb_bfactors(path):
             ])
 
 
-def _approx_equal(got, expected, rel=1e-6):
-    """Compare a CSV float with a computed one; NaN equals NaN."""
+def _approx_equal(got, expected, rel=1e-5):
+    """Compare a CSV float with a computed one; NaN equals NaN.
+
+    The CSV outputs keep six significant digits (utils._fmt_float), so the
+    rounding error is up to 5e-6 relative for values >= 0.5.
+    """
     if math.isnan(expected):
         return math.isnan(got)
     return got == pytest.approx(expected, rel=rel, abs=1e-9)

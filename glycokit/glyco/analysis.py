@@ -185,7 +185,6 @@ class GlycoAnalysis(
         self._start_res_row = None
         self._start_resindex = None
         self._progress_every = None
-        self._run_names = None
         self._run_index = None
         self._frame_in_run = None
 
@@ -511,7 +510,6 @@ class GlycoAnalysis(
         self.results.mean_blocked_distance = np.full(self.n_frames, np.nan)
         self.results.trajectory_frames = self._analyzed_frames()
         self.results.frame_times = np.full(self.n_frames, np.nan)
-        self._run_names = self._trajectory_names()
         self._run_index, self._frame_in_run = self._frame_runs()
 
         self._progress_every = max(1, self.n_frames // 100)
@@ -709,35 +707,6 @@ class GlycoAnalysis(
     # ---------------------------------------------------------
     # region Run bookkeeping
     # ---------------------------------------------------------
-
-    def _trajectory_names(self):
-        """Basename of every -b/--traj file, in reader order."""
-        reader = self.u.trajectory
-        names = getattr(reader, "filenames", None)  # ChainReader
-        if names:
-            return [os.path.basename(str(n)) for n in names]
-        name = getattr(reader, "filename", None)
-        return [os.path.basename(str(name))] if name else [""]
-
-    def _frame_runs(self):
-        """
-        ``(run_index, frame_in_run)`` of every analyzed frame.
-
-        ChainReader maps a global frame to (file, local frame), so
-        several -b/--traj files can be told apart without re-reading the
-        trajectory.  Any other reader is one run.
-        """
-        frames = np.asarray(self._analyzed_frames(), dtype=np.int64)
-        local = getattr(self.u.trajectory, "_get_local_frame", None)
-        index, inside = np.zeros(len(frames), np.int64), frames.copy()
-        if local is not None:
-            for j, f in enumerate(frames):
-                try:
-                    i, lf = local(int(f))
-                except (IndexError, ValueError, TypeError):
-                    continue  # keep the single-run fallback
-                index[j], inside[j] = int(i), int(lf)
-        return index, inside
 
     def _frame_statistics(self):
         """Per-frame distribution of the residue glycan counts."""

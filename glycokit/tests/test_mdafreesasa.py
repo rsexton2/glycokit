@@ -470,10 +470,26 @@ def _read_csv(path):
 def test_csv_writers(protein, tmp_path):
     fsa = FreesasaAnalysis(protein, 1.4, outdir=tmp_path).run(frames=[0])
     frame = _read_csv(fsa.write_frame_sasa_csv(output=tmp_path / "f.csv"))
-    assert frame[0] == ["analyzed_frame", "trajectory_frame", "total_sasa"]
+    assert frame[0] == [
+        "analyzed_frame", "trajectory_frame", "time", "run_index",
+        "frame_in_run", "total_sasa", "mean_residue_sasa",
+        "max_residue_sasa", "n_exposed_residues", "exposed_fraction",
+        "n_buried_residues", "polar_sasa", "apolar_sasa"]
     assert frame[1][:2] == ["0", "0"] and len(frame) == 2
-    assert float(frame[1][2]) == pytest.approx(
+    row = dict(zip(frame[0], frame[1]))
+    assert float(row["time"]) == pytest.approx(
+        fsa.results.frame_times[0], rel=1e-5, abs=1e-9)
+    assert float(row["total_sasa"]) == pytest.approx(
         fsa.results.total_area[0], rel=1e-5)
+    areas = fsa.results.residue_areas[0]
+    assert float(row["max_residue_sasa"]) == pytest.approx(
+        areas.max(), rel=1e-5)
+    assert int(row["n_exposed_residues"]) == int(
+        np.count_nonzero(areas >= fsa.area_cutoff))
+    assert float(row["exposed_fraction"]) == pytest.approx(
+        int(row["n_exposed_residues"]) / len(areas), rel=1e-5)
+    assert float(row["polar_sasa"]) + float(row["apolar_sasa"]) == (
+        pytest.approx(float(row["total_sasa"]), rel=1e-5))
 
     res = _read_csv(fsa.write_residue_sasa_csv(output=tmp_path / "r.csv"))
     assert res[0][:2] == ["analyzed_frame", "trajectory_frame"]
@@ -482,3 +498,17 @@ def test_csv_writers(protein, tmp_path):
     np.testing.assert_allclose(
         [float(r[-1]) for r in res[1:]], fsa.results.residue_areas[0],
         rtol=1e-5, atol=1e-6)
+
+
+def test_frame_sasa_loads_with_numpy(protein, tmp_path):
+    """frame_sasa.csv is all numeric: np.loadtxt reads it after the header."""
+    fsa = FreesasaAnalysis(protein, 1.4, outdir=tmp_path).run(frames=[0])
+    path = fsa.write_frame_sasa_csv(output=tmp_path / "f.csv")
+    table = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
+    assert table.shape == (1, 13)
+    assert table[0, 5] == pytest.approx(fsa.results.total_area[0], rel=1e-5)
+
+
+def test_area_cutoff_must_be_positive(protein):
+    with pytest.raises(ValueError, match="area_cutoff"):
+        FreesasaAnalysis(protein, 1.4, area_cutoff=0)

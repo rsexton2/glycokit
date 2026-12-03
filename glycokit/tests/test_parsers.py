@@ -616,6 +616,7 @@ EXPECTED_SASA_DEFAULTS = {
     "traj": None,
     "selection": "protein",
     "sasa_probe": 1.4,
+    "area_cutoff": 30.0,
     "write_atom_areas": False,
     "frame_list": None,
     "frame_start": None,
