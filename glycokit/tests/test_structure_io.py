@@ -1,10 +1,10 @@
-"""PDB chain / segment ID handling (glycokit.structure_io)."""
+"""PDB chain / segment ID handling (glycokit.viewers.structure_io)."""
 
 import MDAnalysis as mda
 import numpy as np
 import pytest
 
-from glycokit.structure_io import (
+from glycokit.viewers.structure_io import (
     _patch_ids, has_bonds, pdb_chain_map, pdb_ids, pdb_segid_map, write_pdb,
 )
 from glycokit.tests._helpers import (

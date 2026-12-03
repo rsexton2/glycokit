@@ -12,7 +12,7 @@ import MDAnalysis as mda
 import numpy as np
 
 from glycokit.console import written
-from glycokit.structure_io import write_pdb
+from glycokit.viewers.structure_io import write_pdb
 
 
 class PdbWriterMixin:

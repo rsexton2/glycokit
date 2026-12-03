@@ -22,7 +22,7 @@ from glycokit.progress import (
     mda_progressbar_kwargs, parallel_map, progress_mode,
 )
 from glycokit.residue_output import ResidueOutputMixin
-from glycokit.structure_io import pdb_chain_map
+from glycokit.viewers.structure_io import pdb_chain_map
 from glycokit.utils import _fmt_float, resolve_workers
 
 freesasa.setVerbosity(1)
@@ -84,7 +84,7 @@ def _chain_labels(atoms):
     FreeSASA chain label (one character) of every atom.
 
     Uses the same chain characters as the PDB outputs
-    (:func:`glycokit.structure_io.pdb_chain_map`, built over the whole
+    (:func:`glycokit.viewers.structure_io.pdb_chain_map`, built over the whole
     Universe); a blank chain is passed as ``' '`` (stripped to ``''`` in
     residue keys).
     """

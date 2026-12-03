@@ -11,9 +11,9 @@ from pathlib import Path
 
 import numpy as np
 
-from glycokit import viewer_scripts as vs
+from glycokit.viewers import scripts as vs
 from glycokit.output.plots import _finite_max
-from glycokit.structure_io import PDB_SUFFIXES, pdb_chain_map
+from glycokit.viewers.structure_io import PDB_SUFFIXES, pdb_chain_map
 
 
 class ViewerScriptMixin:

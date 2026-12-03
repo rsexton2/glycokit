@@ -17,7 +17,7 @@ import numpy as np
 import scipy
 from numba import njit, prange
 
-from glycokit import viewer_scripts as vs
+from glycokit.viewers import scripts as vs
 from glycokit.config import VMD_SCRIPT_NAME  # add to the existing import
 from glycokit.config import (
     _BLOCKING_TESTS, _BOX_PREFILTER_EPS, _HYDROGEN_NAME, DEFAULT_OUTDIR_NAME,

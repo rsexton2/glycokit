@@ -6,7 +6,7 @@ Frames of a trajectory are computed in parallel with -j/--n-workers
 """
 
 
-from glycokit import viewer_scripts as vs
+from glycokit.viewers import scripts as vs
 from glycokit.mdafreesasa import FreesasaAnalysis
 
 OUTPUT_NAMES = (

@@ -1,4 +1,4 @@
-"""Tests of glycokit.viewer_scripts (VMD and ChimeraX scripts)."""
+"""Tests of glycokit.viewers.scripts (VMD and ChimeraX scripts)."""
 
 import os
 import types
@@ -8,7 +8,7 @@ import MDAnalysis as mda
 import numpy as np
 import pytest
 
-from glycokit import viewer_scripts as vs
+from glycokit.viewers import scripts as vs
 
 NS = types.SimpleNamespace
 

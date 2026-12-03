@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from MDAnalysis.exceptions import NoDataError
 
-from glycokit.structure_io import write_pdb
+from glycokit.viewers.structure_io import write_pdb
 
 __all__ = [
     "index_ranges", "residue_atom_rows", "tcl_quote", "topology_file",
