@@ -299,7 +299,7 @@ def _run_plot(argv=None):
     :rtype: int
     """
     from glycokit.parsers import plot_runs_parser
-    from glycokit.plot_runs import (
+    from glycokit.plotting.runs import (
         bin_width, load_runs, write_plot, x_label, y_label,
     )
     from glycokit.utils import confirm_overwrite, prepare_plotting

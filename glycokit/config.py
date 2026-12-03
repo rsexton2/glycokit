@@ -105,7 +105,7 @@ def _compare_default(name):
     value = os.environ.get(COMPARE_ENV_PREFIX + name, "").strip()
     return value if value else COMPARE_DEFAULTS[name]
 
-# glyco plot (plot_runs.py): names of the per-run tables and the plot columns
+# glyco plot (plotting/runs.py): names of the per-run tables and the plot columns
 #: per-frame table written by every run (GlycoAnalysis.write_frame_summary)
 FRAME_NAME = "frame_summary.csv"
 #: parameters, analyzed frames and package versions of a run
