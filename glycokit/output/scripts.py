@@ -32,7 +32,7 @@ class ViewerScriptMixin:
         return self._residue_atom_rows()
 
     def _chimerax_plan(self, structure, output, values, frame, attribute):
-        """``(structure, keywords for viewer_scripts.write_chimerax_script)``.
+        """``(structure, keywords for viewers.scripts.write_chimerax_script)``.
 
         Trajectory statistics by default; explicit ``values`` or
         ``attribute`` colour by a residue attribute instead.

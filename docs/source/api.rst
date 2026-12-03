@@ -5,8 +5,11 @@ API Documentation
 Analysis
 --------
 
-.. automodule:: glycokit.glyco
-   :members: GlycoAnalysis, load_universe, validate_arguments, heavy_atoms
+.. automodule:: glycokit.glyco.analysis
+   :members: GlycoAnalysis
+
+.. automodule:: glycokit.utils
+   :members: load_universe, validate_arguments, heavy_atoms
 
 FreeSASA
 --------

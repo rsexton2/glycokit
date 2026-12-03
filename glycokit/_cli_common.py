@@ -1,7 +1,7 @@
 """
 Shared building blocks for the glyco command-line parsers.
 
-Standard library only: imported by parsers.py and must not import any other
+Standard library only: imported by the parsers package and must not import any other
 glycokit module.
 """
 
