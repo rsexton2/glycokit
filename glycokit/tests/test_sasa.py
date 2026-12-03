@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from glycokit import cli, sasa, utils
+from glycokit.cli import sasa as cli_sasa
 from glycokit.mdafreesasa import FreesasaAnalysis
 from glycokit.parsers import sasa_parser
 from glycokit.tests._helpers import LEGACY_PDB
@@ -90,21 +91,21 @@ def test_check_frame_options(capsys, changes, message):
     for key, value in changes.items():
         setattr(args, key, value)
     with pytest.raises(SystemExit) as exc:
-        cli._check_frame_options(sasa_parser(), args)
+        cli_sasa._check_frame_options(sasa_parser(), args)
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
 
 
 def test_check_frame_options_accepts_valid():
-    cli._check_frame_options(
+    cli_sasa._check_frame_options(
         sasa_parser(), _args("--start", "1", "--step", "2"))
-    cli._check_frame_options(sasa_parser(), _args("--frames", "0", "3"))
+    cli_sasa._check_frame_options(sasa_parser(), _args("--frames", "0", "3"))
 
 
 def test_check_frames_in_range(capsys):
-    cli._check_frames_in_range(sasa_parser(), _args("--frames", "0", "4"), 5)
+    cli_sasa._check_frames_in_range(sasa_parser(), _args("--frames", "0", "4"), 5)
     with pytest.raises(SystemExit):
-        cli._check_frames_in_range(
+        cli_sasa._check_frames_in_range(
             sasa_parser(), _args("--frames", "0", "5"), 5)
     assert "valid values are 0 to 4" in capsys.readouterr().err
 

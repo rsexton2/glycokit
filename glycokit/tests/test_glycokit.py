@@ -47,6 +47,7 @@ import pytest
 from MDAnalysis.coordinates.memory import MemoryReader
 
 from glycokit import cli
+from glycokit.cli import run as cli_run
 from glycokit.config import RESIDUE_FRAMES_NAME
 from glycokit.glyco import GlycoAnalysis
 from glycokit.tests.glyco_cases import MODE_SPECS
@@ -489,7 +490,7 @@ def test_bad_trajectory_load_is_value_error(glyco, first_case, tmp_path):
 
     with pytest.raises(ValueError, match="could not load") as exc_info:
         # args is only used after a successful load, so None is enough here
-        cli._run_job(  # pylint: disable=protected-access
+        cli_run._run_job(  # pylint: disable=protected-access
             None,
             first_case.top,
             [str(bad)],
