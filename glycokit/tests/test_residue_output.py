@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from glycokit.output import plots
-from glycokit.mdafreesasa import FreesasaAnalysis
+from glycokit.sasa.analysis import FreesasaAnalysis
 from glycokit.residue_output import ResidueOutputMixin
 
 NS = types.SimpleNamespace

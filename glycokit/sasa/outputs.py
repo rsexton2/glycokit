@@ -6,8 +6,9 @@ Frames of a trajectory are computed in parallel with -j/--n-workers
 """
 
 
+from glycokit.sasa.analysis import FreesasaAnalysis
 from glycokit.viewers import scripts as vs
-from glycokit.mdafreesasa import FreesasaAnalysis
+
 
 OUTPUT_NAMES = (
     "sasa_bfactors.pdb", "sasa_bfactors.npy", "residue_sasa.csv",

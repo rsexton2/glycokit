@@ -6,7 +6,7 @@ import pytest
 
 from glycokit import cli, sasa, utils
 from glycokit.cli import sasa as cli_sasa
-from glycokit.mdafreesasa import FreesasaAnalysis
+from glycokit.sasa.analysis import FreesasaAnalysis
 from glycokit.parsers import sasa_parser
 from glycokit.tests._helpers import LEGACY_PDB
 

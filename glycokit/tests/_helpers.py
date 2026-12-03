@@ -8,7 +8,7 @@ import pytest
 
 import glycokit
 from glycokit.glyco import GlycoAnalysis
-from glycokit.mdafreesasa import FreesasaAnalysis
+from glycokit.sasa.analysis import FreesasaAnalysis
 
 LEGACY_PDB = (
     Path(glycokit.__file__).resolve().parent / "data" / "legacy_pdbs" /

@@ -15,7 +15,7 @@ def _run_sasa(argv=None):
     import numpy as np
 
     from glycokit.config import _LOAD_ERRORS, _SELECTION_ERRORS
-    from glycokit.mdafreesasa import FreesasaAnalysis
+    from glycokit.sasa.analysis import FreesasaAnalysis
     from glycokit.parsers import sasa_parser
     from glycokit.progress import progress_verbose
     from glycokit.sasa import ATOM_AREAS_NAME, planned_outputs

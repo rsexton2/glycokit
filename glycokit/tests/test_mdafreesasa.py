@@ -1,4 +1,4 @@
-"""Tests of glycokit.mdafreesasa (FreesasaAnalysis); the CLI is in test_sasa.py."""
+"""Tests of glycokit.sasa.analysis (FreesasaAnalysis); the CLI is in test_sasa.py."""
 import csv
 import pickle
 import types
@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from MDAnalysis.analysis.base import Results
 
-from glycokit import mdafreesasa as mfs
-from glycokit.mdafreesasa import FreesasaAnalysis
+from glycokit.sasa import analysis as mfs
+from glycokit.sasa.analysis import FreesasaAnalysis
 from glycokit.utils import heavy_atoms
 
 NS = types.SimpleNamespace

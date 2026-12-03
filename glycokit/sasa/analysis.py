@@ -1,5 +1,5 @@
 """
-mdafreesasa: FreeSASA solvent-accessible surface areas as an MDAnalysis analysis.
+sasa.analysis: FreeSASA solvent-accessible surface areas as an MDAnalysis analysis.
 
 :class:`FreesasaAnalysis` computes per-residue (and optionally per-atom) SASA
 for every frame of a trajectory, with radii assigned as the ``freesasa``

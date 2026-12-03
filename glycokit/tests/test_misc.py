@@ -10,7 +10,7 @@ from glycokit import cli, sasa
 from glycokit.output import plots
 from glycokit.config import OUTPUT_FILES
 from glycokit.glyco import GlycoAnalysis
-from glycokit.mdafreesasa import FreesasaAnalysis
+from glycokit.sasa.analysis import FreesasaAnalysis
 from glycokit.output.plots import (
     DUPLICATE_ATOL, _part_labels, _time_unit,
 )

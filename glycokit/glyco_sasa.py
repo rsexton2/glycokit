@@ -13,7 +13,7 @@ import warnings
 import numpy as np
 
 from glycokit.config import _SELECTION_ERRORS
-from glycokit.mdafreesasa import FreesasaAnalysis
+from glycokit.sasa.analysis import FreesasaAnalysis
 from glycokit.utils import _first_altloc, heavy_atoms
 
 

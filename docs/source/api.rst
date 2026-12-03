@@ -11,7 +11,7 @@ Analysis
 FreeSASA
 --------
 
-.. automodule:: glycokit.mdafreesasa
+.. automodule:: glycokit.sasa.analysis
    :members: FreesasaAnalysis
 
 Standardization
