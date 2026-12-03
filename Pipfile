@@ -1,0 +1,27 @@
+[[source]]
+url = "https://pypi.org/simple"
+verify_ssl = true
+name = "pypi"
+
+[packages]
+# the package itself (its MDAnalysis dependency is pulled in by pyproject.toml)
+glycokit = {path = ".", editable = false}
+streamlit = "*"
+py3dmol = "*"
+streamlit-molstar = "*"
+mdanalysis = ">=2.0"
+numpy = "*"
+scipy = "*"
+numba = "*"
+freesasa = "*"
+matplotlib = "*"
+pandas = "*"
+biotite = "*"
+
+[dev-packages]
+pytest = "*"
+pytest-xdist = "*"
+pytest-cov = "*"
+
+[requires]
+python_version = "3.12"
