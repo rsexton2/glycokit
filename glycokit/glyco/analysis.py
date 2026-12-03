@@ -22,14 +22,14 @@ import os
 import numpy as np
 from MDAnalysis.analysis.base import AnalysisBase, Results
 
-from glycokit.blocking import BlockingMixin
 from glycokit.config import VMD_SCRIPT_NAME, _BLOCKING_TESTS
 from glycokit.console import diagnostic, heading, style
-from glycokit.glyco_output import GlycoWriterMixin
-from glycokit.glyco_sasa import SasaHostMixin
+from glycokit.glyco.blocking import BlockingMixin
+from glycokit.glyco.freesasa import SasaHostMixin
+from glycokit.glyco.selection import SelectionMixin
+from glycokit.glyco.writers import GlycoWriterMixin
 from glycokit.progress import write_progress_file
 from glycokit.residue_output import ResidueOutputMixin
-from glycokit.selection import SelectionMixin
 from glycokit.utils import (
     _parser_defaults, heavy_atoms, resolve_device, resolve_glycan_selection,
     resolve_workers, validate_arguments,
@@ -795,11 +795,3 @@ class GlycoAnalysis(
         write_progress_file(self.progress_file, current, total, stage)
 
     # endregion
-
-
-if __name__ == "__main__":  # python -m glycokit.glyco == glyco run
-    import sys
-
-    from glycokit.cli import main as cli_main
-
-    sys.exit(cli_main(["run", *sys.argv[1:]]))
