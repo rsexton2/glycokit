@@ -592,7 +592,7 @@ def pytest_configure(config):
 
     (
         config.glyco_settings, config.glyco_legacy_glycans,
-        config.glyco_n_workers) = (_resolve_settings(config))
+        config.glyco_n_workers) = _resolve_settings(config)
     _attach_case_settings(config)
 
     script = config.getoption("--glyco-compare") or _env("SCRIPT")
@@ -953,7 +953,7 @@ def compare_base_args(pytestconfig, case_settings):
 
 def _has_record_types(glyco, universe):
     try:
-        universe.atoms.record_types  # noqa: B018
+        _ = universe.atoms.record_types
         return True
     except (AttributeError, mda.exceptions.NoDataError):
         return False
@@ -1098,7 +1098,7 @@ def legacy_report(
         if cached is not None and cached.is_file():
             result = LegacyReport(
                 case, params_id, argv, 0, "(reused cached report)",
-                json.loads(cached.read_text()), reused=True,
+                json.loads(cached.read_text(encoding="utf-8")), reused=True,
             )
         else:
             summary = tmp_path_factory.mktemp("legacy") / "summary.json"
@@ -1115,7 +1115,7 @@ def legacy_report(
                     f"timed out after {timeout} s\n{exc.stdout or ''}{exc.stderr or ''}"
                 )
             report = json.loads(
-                summary.read_text()) if summary.is_file() else None
+                summary.read_text(encoding="utf-8")) if summary.is_file() else None
             result = LegacyReport(
                 case, params_id, argv, returncode, output, report)
             if cached is not None and report is not None:

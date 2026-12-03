@@ -75,7 +75,7 @@ def test_concrete_host_must_implement_hooks(monkeypatch):
     with pytest.raises(TypeError, match="must implement _residue_column_atoms, "
                        "_residue_values"):
 
-        class Bad(ResidueOutputMixin):  # pylint: disable=unused-variable
+        class Bad(ResidueOutputMixin):  # pylint: disable=unused-variable,abstract-method
             pass
 
     class Good(ResidueOutputMixin):
@@ -152,7 +152,7 @@ def test_output_frame(four_atoms):
 def test_at_analyzed_frame_moves_and_restores(four_atoms):
     u = four_atoms(n_frames=3)
     h = _host(u, np.zeros((2, 2)), frames=[0, 2])
-    u.trajectory[1]  # noqa: B018
+    _ = u.trajectory[1]
     with h._at_analyzed_frame(1):
         assert u.trajectory.frame == 2
         assert np.all(u.atoms.positions == 2.0)
@@ -244,7 +244,7 @@ def test_write_bfactors(four_atoms, tmp_path):
     np.testing.assert_array_equal(
         np.load(tmp_path / "b_factors.npy"), [[1, 2], [3, 4]])
     # no box: the placeholder CRYST1 record is removed (REMARK 285 mentions it)
-    assert not any(ln.startswith("CRYST1") for ln in out.read_text().splitlines())
+    assert not any(ln.startswith("CRYST1") for ln in out.read_text(encoding="utf-8").splitlines())
     assert u.trajectory.frame == 0
     np.testing.assert_allclose(u.atoms.tempfactors, [3, 3, 4, 0])  # kept set
 
@@ -473,7 +473,7 @@ def test_plot_axis_rejects_unknown_mode(four_atoms):
 def test_time_values_none_without_times(four_atoms):
     h = _host(four_atoms(n_frames=3), np.zeros((3, 2)))
     assert h._time_values() is None
-    h.times = [0.0, 1.0]  # wrong length
+    h.times = [0.0, 1.0]  # wrong length  # pylint: disable=attribute-defined-outside-init
     assert h._time_values() is None
 
 
@@ -527,7 +527,7 @@ class FakeAx:
 def test_stacked_histogram():
     hax = FakeAx()
     plots.stacked_histogram(hax, [[np.nan], [np.nan]], ["r", "b"], 5)
-    assert hax.calls == []
+    assert not hax.calls
     plots.stacked_histogram(hax, [[1, np.nan], [2]], ["r", "b"], 5)
     (data, ), kw = hax.calls[0]
     assert kw["stacked"] is True and kw["color"] == ["r", "b"]
@@ -556,7 +556,7 @@ def test_marginal_histogram():
 def plt():
     mpl = pytest.importorskip("matplotlib")
     mpl.use("Agg")
-    import matplotlib.pyplot as pyplot  # pylint: disable=import-outside-toplevel
+    from matplotlib import pyplot  # pylint: disable=import-outside-toplevel
     yield pyplot
     pyplot.close("all")
 
@@ -639,12 +639,12 @@ def ca_host(universe, tmp_path):
 def test_write_vmd_user_script(ca_host, tmp_path):  # pylint: disable=redefined-outer-name
     out = ca_host.write_vmd_user_script()
     assert out == tmp_path / "load_user_attributes.vmd"
-    assert "$sel set user" in out.read_text()
+    assert "$sel set user" in out.read_text(encoding="utf-8")
     assert not (tmp_path / "load_user_attributes_structure.pdb").exists()
 
 
 def test_write_vmd_user_script_broadcasts_1d_values(ca_host):  # pylint: disable=redefined-outer-name
-    text = ca_host.write_vmd_user_script(values=[4, 5, 6]).read_text()
+    text = ca_host.write_vmd_user_script(values=[4, 5, 6]).read_text(encoding="utf-8")
     assert text.count("$sel set user") == 1
 
 
@@ -661,7 +661,7 @@ def test_write_chimerax_statistics_plan(ca_host, tmp_path):  # pylint: disable=r
         out = ca_host.write_chimerax_script()
     assert out == tmp_path / "residue_stats.cxc"
     assert (tmp_path / "b_factors_stats.pdb").is_file()  # written first
-    text = out.read_text()
+    text = out.read_text(encoding="utf-8")
     assert "color byattribute bfactor" in text and "range 0," in text
     assert "cartoon byattribute occupancy" in text
     assert "trajectory statistics" in text
@@ -670,8 +670,8 @@ def test_write_chimerax_statistics_plan(ca_host, tmp_path):  # pylint: disable=r
 def test_write_chimerax_attribute_plan(ca_host, tmp_path):  # pylint: disable=redefined-outer-name
     out = ca_host.write_chimerax_script(values=[5.0, 6.0, 7.0])
     attr = tmp_path / "residue_stats.defattr"
-    assert attr.read_text().startswith("attribute: value\n")
-    text = out.read_text()
+    assert attr.read_text(encoding="utf-8").startswith("attribute: value\n")
+    text = out.read_text(encoding="utf-8")
     assert "residue_stats.defattr" in text
     assert "color byattribute value" in text
     assert not (tmp_path / "b_factors_stats.pdb").exists()

@@ -295,6 +295,8 @@ def _drop_duplicate_boundaries(groups, label=""):
         if out and rows:
             prev = out[-1][1]
             a, b = _number(prev[-1].get("time")), _number(rows[0].get("time"))
+            # both values are finite here, so the equality is exact
+            # pylint: disable-next=nan-comparison
             if prev and math.isfinite(a) and math.isfinite(b) and a == b:
                 rows = rows[1:]
                 dropped += 1

@@ -33,7 +33,7 @@ def run_host(cls, universe):
             universe.select_atoms("protein and not name H*"), 1.4)
         obj.run()
         return obj
-    pytest.fail(f"add a constructor for {cls.__name__} to run_host()")
+    return pytest.fail(f"add a constructor for {cls.__name__} to run_host()")
 
 
 def chained(tmp_path, duplicate=True):
@@ -104,7 +104,7 @@ def all_axes(fig):
 def pdb_columns(path):
     """``(chain, segid)`` column of every ATOM/HETATM record."""
     rows = [
-        l.rstrip("\n").ljust(80) for l in path.read_text().splitlines()
+        l.rstrip("\n").ljust(80) for l in path.read_text(encoding="utf-8").splitlines()
         if l.startswith(("ATOM  ", "HETATM"))
     ]
     return [r[21].strip() for r in rows], [r[72:76].strip() for r in rows]

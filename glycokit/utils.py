@@ -401,7 +401,7 @@ def box_pairs(
                 a = G[gi, 0] - p[0]
                 b = G[gi, 1] - p[1]
                 c = G[gi, 2] - p[2]
-                if not (math.sqrt(a * a + b * b + c * c) < lim):
+                if not math.sqrt(a * a + b * b + c * c) < lim:
                     continue  # conservative prefilter
                 diff[0] = a
                 diff[1] = b

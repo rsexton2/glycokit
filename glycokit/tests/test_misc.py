@@ -160,13 +160,13 @@ def test_glyco_output_files_manifest(tmp_path, universe):
 @pytest.mark.parametrize("cls", HOSTS, ids=lambda c: c.__name__)
 def test_viewer_scripts_for_hosts(cls, universe, tmp_path):
     obj = run_host(cls, universe)
-    vmd = obj.write_vmd_user_script(tmp_path / "u.vmd").read_text()
+    vmd = obj.write_vmd_user_script(tmp_path / "u.vmd").read_text(encoding="utf-8")
     assert vmd.count("$sel set user {") == obj.n_frames
 
     n_cols = len(obj._residue_column_atoms())
     cxc = obj.write_chimerax_script(
         output=tmp_path / "v.cxc", values=np.arange(n_cols, dtype=float),
-        attribute="test_value").read_text().splitlines()
+        attribute="test_value").read_text(encoding="utf-8").splitlines()
     assert any(l.startswith("color byattribute test_value") for l in cxc)
     assert (tmp_path / "v.defattr").is_file()
 
@@ -337,7 +337,7 @@ def test_same_file_names_get_run_labels(tmp_path):
 
     obj.outdir = str(tmp_path)
     obj.plot_timeseries(output=tmp_path / "ts.png", trajectories="separate")
-    table = (tmp_path / "trajectory_runs.csv").read_text().splitlines()
+    table = (tmp_path / "trajectory_runs.csv").read_text(encoding="utf-8").splitlines()
     assert table[0] == "label,file,n_frames"
     assert table[1].startswith("run_1,")
 
@@ -347,7 +347,7 @@ def test_same_file_names_get_run_labels(tmp_path):
 
 def test_segment_info_restores_the_frame(tmp_path):
     obj = run_host(FreesasaAnalysis, chained(tmp_path))
-    obj.u.trajectory[3]
+    _ = obj.u.trajectory[3]
     obj._segment_info()
     assert obj.u.trajectory.frame == 3
 

@@ -101,5 +101,3 @@ class ResidueOutputMixin(FrameMixin, TableWriterMixin, PdbWriterMixin,
         Hosts with continuous values (e.g. SASA) override this.
         """
         return None
-
-

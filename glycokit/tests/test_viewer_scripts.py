@@ -120,7 +120,7 @@ def test_vmd_any_values(universe, tmp_path):
 
 def test_write_vmd_user_script_basic(universe, tmp_path):
     text = vs.write_vmd_user_script(
-        tmp_path / "u.vmd", universe.atoms[:3], [[1, 2, 3]], [0]).read_text()
+        tmp_path / "u.vmd", universe.atoms[:3], [[1, 2, 3]], [0]).read_text(encoding="utf-8")
     topo = Path(universe.filename).resolve().as_posix()
     assert f"set molid [mol new {{{topo}}} waitfor all]" in text
     assert "mol addfile" not in text  # topology == trajectory is dropped
@@ -133,7 +133,7 @@ def test_write_vmd_user_script_basic(universe, tmp_path):
 def test_write_vmd_fill_offset_and_scale(universe, tmp_path):
     text = vs.write_vmd_user_script(
         tmp_path / "u.vmd", universe.atoms[:3], [[np.nan, 1.5, 2]], [0],
-        fill=-1, frame_offset=1).read_text()
+        fill=-1, frame_offset=1).read_text(encoding="utf-8")
     assert "# Data frame 0 -> VMD frame 1\n$sel frame 1" in text
     assert "$sel set user {-1 1.5 2}" in text
     assert "mol scaleminmax $molid 0 0 2" in text
@@ -185,7 +185,7 @@ def test_write_vmd_without_topology_file_writes_structure(
     atoms = small_universe.atoms[:2]
     text = vs.write_vmd_user_script(
         tmp_path / "u.vmd", atoms, [[1, 2]], [0],
-        structure_out=tmp_path / "s.pdb").read_text()
+        structure_out=tmp_path / "s.pdb").read_text(encoding="utf-8")
     assert (tmp_path / "s.pdb").is_file()
     assert "written from the Universe" in text
     assert "mol addfile" not in text
@@ -199,7 +199,7 @@ def test_write_vmd_unreadable_topology(universe, tmp_path):
             tmp_path / "u.vmd", universe.atoms[:3], [[1, 2, 3]], [0], **kwargs)
     text = vs.write_vmd_user_script(
         tmp_path / "u.vmd", universe.atoms[:3], [[1, 2, 3]], [0],
-        structure_out=tmp_path / "s.pdb", **kwargs).read_text()
+        structure_out=tmp_path / "s.pdb", **kwargs).read_text(encoding="utf-8")
     assert (tmp_path / "s.pdb").is_file()
     assert f"mol new {{{(tmp_path / 's.pdb').resolve().as_posix()}}}" in text
     assert text.count("which VMD cannot read") == 1
@@ -209,7 +209,7 @@ def test_write_vmd_structure_uses_frame_0_and_restores(
         chained_universe, tmp_path):
     u = chained_universe
     frame0 = u.trajectory[0].positions.copy()
-    u.trajectory[2]  # noqa: B018
+    _ = u.trajectory[2]
     out = vs.write_vmd_structure(u, tmp_path / "s.pdb")
     assert u.trajectory.frame == 2
     np.testing.assert_allclose(
@@ -239,7 +239,7 @@ def test_write_chimerax_script(tmp_path):
         tmp_path / "x.cxc", structure, color_range=(0, 10),
         worm_attribute="r:width", attribute_files=[attr],
         comments=["made by test"])
-    assert out.read_text() == "\n".join(
+    assert out.read_text(encoding="utf-8") == "\n".join(
         [
             "# made by test", "close session",
             f'open "{structure.resolve().as_posix()}"',
@@ -263,13 +263,13 @@ def test_write_defattr(make_universe, tmp_path):
     out = vs.write_defattr(
         tmp_path / "w.defattr", u.atoms, [1.5, np.nan, 3], "width",
         chain_map={"B": "X"})
-    assert out.read_text() == (
+    assert out.read_text(encoding="utf-8") == (
         "attribute: width\nmatch mode: 1-to-1\nrecipient: residues\n"
         "\t#1/A:1\t1.5\n\t#1/X:3A\t3\n")
 
     plain = make_universe(["CA"], resids=[7])
     text = vs.write_defattr(tmp_path / "p.defattr", plain.atoms, [2],
-                            "w").read_text()
+                            "w").read_text(encoding="utf-8")
     assert text.endswith("\t#1:7\t2\n")
 
 

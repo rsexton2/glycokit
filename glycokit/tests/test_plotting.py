@@ -42,7 +42,7 @@ def frame(k, value, time=None, run_index=0, column=MEAN):
     }
 
 
-def write_run(outdir, rows, header=HEADER, config=None):
+def write_run(outdir, rows, header=tuple(HEADER), config=None):
     """A run directory: frame_summary.csv and optionally run_config.json."""
     outdir.mkdir(parents=True, exist_ok=True)
     with open(outdir / FRAME_NAME, "w", newline="", encoding="utf-8") as fh:
@@ -129,6 +129,7 @@ def test_path_labels_are_shortest_distinct(tmp_path):
 
 def test_path_labels_number_identical_paths(tmp_path):
     p = tmp_path / "run"
+    # pylint: disable-next=unbalanced-tuple-unpacking
     first, second = runs._path_labels([p, p])
     assert first == str(p)
     assert second == f"{p} #2"
@@ -247,6 +248,7 @@ def test_x_column_time_separate_segments_start_at_zero(tmp_path):
     run = write_run(tmp_path / "run", rows)
     cfg = parse(str(run), "--x-column", "time",
                 "--plot-trajectories", "separate")
+    # pylint: disable-next=unbalanced-tuple-unpacking
     a, b = load_runs([run], cfg)
     assert a.x == [0, 2] and b.x == [0, 3]
     assert a.x_column == b.x_column == "time"
@@ -324,7 +326,7 @@ def test_single_row_warns_that_it_is_a_point(tmp_path, capsys):
 def test_empty_table_is_skipped_and_reported(tmp_path, capsys):
     write_run(tmp_path, [])
     (table,) = find_tables(tmp_path)
-    assert runs._read_table(table, "r", parse(str(tmp_path))) == []
+    assert not runs._read_table(table, "r", parse(str(tmp_path)))
     assert "has no rows" in capsys.readouterr().err
 
 

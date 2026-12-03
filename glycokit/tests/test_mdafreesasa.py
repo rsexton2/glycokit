@@ -1,4 +1,5 @@
 """Tests of glycokit.sasa.analysis (FreesasaAnalysis); the CLI is in test_sasa.py."""
+# pylint: disable=no-member  # fixtures are inferred as dict; the attributes exist
 import csv
 import pickle
 import types
@@ -97,7 +98,7 @@ def test_progress_backend_uses_parallel_map(monkeypatch):
 
     monkeypatch.setattr(mfs, "parallel_map", fake_map)
     backend = mfs._progress_backend_class()(2, desc="d", verbose=True)
-    assert backend._get_warnings() == {}
+    assert not backend._get_warnings()
     assert backend.apply(len, [1, 2]) == ["done"]
     assert calls == {
         "n_workers": 2,
@@ -195,7 +196,7 @@ KEYS = [("A", "1", "ALA"), ("A", "2", "GLY")]
 GOOD = {"A": {"1": _area("1", "ALA", 1.0), "2": _area("2", "GLY", 2.0)}}
 
 
-def _shape_obj(result, keys=KEYS, n_atoms=3):
+def _shape_obj(result, keys=tuple(KEYS), n_atoms=3):
     obj = _bare(_residue_keys=list(keys), ag=NS(n_atoms=n_atoms))
     obj._compute_freesasa_result = lambda: result
     return obj

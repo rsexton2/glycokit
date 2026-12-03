@@ -165,8 +165,8 @@ def test_write_pdb_rejects_a_non_pdb_suffix(tmp_path):
 
 def test_write_pdb_conect_only_for_whole_universe(make_universe, tmp_path):
     u = make_universe(["A", "B", "C"], resnames=["X", "X", "X"], bonds=[(0, 1)])
-    whole = write_pdb(u.atoms, tmp_path / "whole.pdb").read_text()
-    part = write_pdb(u.atoms[:2], tmp_path / "part.pdb").read_text()
+    whole = write_pdb(u.atoms, tmp_path / "whole.pdb").read_text(encoding="utf-8")
+    part = write_pdb(u.atoms[:2], tmp_path / "part.pdb").read_text(encoding="utf-8")
     assert "CONECT" in whole and "CONECT" not in part
 
 
@@ -264,7 +264,7 @@ def test_patch_ids(tmp_path):
         "HETATM    2  C1  NAG X   2       1.000   1.000   1.000\n"
         "END\n")
     _patch_ids(path, ["A", ""], ["PROA", ""])
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "REMARK keep" and lines[3] == "END"
     assert lines[1][21] == "A" and lines[1][72:76] == "PROA"
     assert lines[2][21] == " " and lines[2][72:76] == "    "

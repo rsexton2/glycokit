@@ -93,7 +93,7 @@ def fixture_gpu_subset(glyco, _parsed_universe):
     empty and construction would fail with '0 atoms selected'.
     """
     gly = _parsed_universe.select_atoms(f"resname {LEGACY_GLYCANS}")
-    if not len(gly):
+    if not gly:
         pytest.skip(f"LEGACY_PDB has no {LEGACY_GLYCANS} residues")
     gly = gly.residues[:2].atoms
     near = _parsed_universe.select_atoms(
@@ -110,10 +110,10 @@ def fixture_gpu_universe(_gpu_subset):
 def _gpu_kwargs(blocking):
     # explicit selections: the parser defaults are tuned for a whole PDB and
     # may select nothing in a merged subset
-    return dict(
-        blocking=blocking, skip_sasa=True, prot_sel="protein",
-        gly_sel=f"resname {LEGACY_GLYCANS}", block_sel="protein",
-        outdir="unused")
+    return {
+        "blocking": blocking, "skip_sasa": True, "prot_sel": "protein",
+        "gly_sel": f"resname {LEGACY_GLYCANS}", "block_sel": "protein",
+        "outdir": "unused"}
 
 
 @pytest.mark.parametrize("blocking", ["vdw", "cylinder"])

@@ -192,7 +192,7 @@ def test_main_refuses_to_overwrite_without_tty(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO())  # no TTY, no -y
     argv = ["-a", TOP, "-o", str(out), "--sel", "protein and resid 1:30"]
     assert cli.main(["sasa", *argv]) == 1
-    assert (out / "residue_sasa.csv").read_text() == "old"
+    assert (out / "residue_sasa.csv").read_text(encoding="utf-8") == "old"
 
 
 def test_main_force_overwrites(tmp_path):
@@ -201,7 +201,7 @@ def test_main_force_overwrites(tmp_path):
     assert cli.main(["sasa", *argv]) == 0
     (out / "frame_sasa.csv").write_text("old")
     assert cli.main(["sasa", *argv]) == 0  # BASE contains -y
-    assert (out / "frame_sasa.csv").read_text() != "old"
+    assert (out / "frame_sasa.csv").read_text(encoding="utf-8") != "old"
 
 
 def test_main_default_outdir(tmp_path, monkeypatch):
