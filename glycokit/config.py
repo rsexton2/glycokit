@@ -116,6 +116,8 @@ FRAME_TABLES = (FRAME_NAME, SASA_FRAME_NAME)
 CONFIG_NAME = "run_config.json"
 #: this module's own output
 PLOT_RUNS_NAME = "runs_comparison.png"
+#: script written by glyco plot --write-script
+PLOT_SCRIPT_NAME = "redraw.py"
 
 #: y columns of FRAME_NAME, preferred first
 Y_COLUMNS = (

@@ -3,6 +3,9 @@
 import csv
 import json
 import math
+import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -11,6 +14,7 @@ from glycokit import cli
 from glycokit.config import CONFIG_NAME, FRAME_NAME, SASA_FRAME_NAME
 from glycokit.parsers import plot_runs_parser
 from glycokit.plotting import runs
+from glycokit.plotting.script import script_text
 from glycokit.plotting.runs import (
     HIST_MAX_BINS, HIST_MIN_BINS, Series, bin_width, find_tables, hist_edges,
     load_runs, read_config, run_labels, x_label, y_label, write_plot,
@@ -419,6 +423,20 @@ def test_write_plot_writes_a_png(tmp_path):
     assert out.read_bytes()[:8] == PNG_SIGNATURE
 
 
+def test_write_plot_also_writes_editable_svg_and_pdf(tmp_path):
+    series = [Series("a", [0, 1, 2], [1, 3, 2], run="a", column=MEAN)]
+    out = write_plot(series, tmp_path / "plot.png", dpi=50,
+                     xlabel="frame", ylabel="count", title="title text")
+    assert out == tmp_path / "plot.png"
+    assert runs.plot_paths(out) == [tmp_path / f"plot.{ext}"
+                                    for ext in ("png", "svg", "pdf")]
+    assert out.read_bytes()[:8] == PNG_SIGNATURE
+    svg = (tmp_path / "plot.svg").read_text(encoding="utf-8")
+    assert svg.startswith("<?xml") or "<svg" in svg
+    assert "title text" in svg  # text stays text (svg.fonttype none)
+    assert (tmp_path / "plot.pdf").read_bytes()[:5] == b"%PDF-"
+
+
 def test_plot_series_without_marginal_has_no_histogram_axes():
     import matplotlib.pyplot as plt
 
@@ -580,3 +598,61 @@ def test_plot_of_real_sasa_runs(tmp_path):
     assert cli.main(["plot", *outdirs, "--label-by", "params",
                      "--y-column", "total_sasa", "-o", str(out), "-y"]) == 0
     assert out.read_bytes()[:8] == PNG_SIGNATURE
+
+
+def test_script_text_is_python_with_data_and_no_extra_lines(tmp_path):
+    series = [
+        Series("a", [0, 1, 2], [1, math.nan, 2], run="a", column=MEAN),
+    ]
+    text = script_text(series, tmp_path / "plot.png", xlabel="frame",
+                       ylabel="count", title=None, width=None)
+    compile(text, "plot.py", "exec")  # valid Python
+    assert "'label': 'a'" in text
+    assert "None" in text  # the missing value
+    assert "average" not in text.lower()
+
+
+def test_cli_plot_write_script_default_name_in_current_directory(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    a = write_run(tmp_path / "a", [frame(0, 1), frame(1, 2), frame(2, 6)])
+    b = write_run(tmp_path / "b", [frame(0, 3), frame(1, 4), frame(2, 5)])
+    out = tmp_path / "compare.png"
+    assert cli.main(["plot", str(a), str(b), "-o", str(out),
+                     "--write-script", "-y"]) == 0
+    assert (tmp_path / "redraw.py").is_file()
+    assert "Plot script" in capsys.readouterr().out
+
+
+def test_cli_plot_write_script_reproduces_the_figure(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    a = write_run(tmp_path / "a", [frame(0, 1), frame(1, 2), frame(2, 6)])
+    b = write_run(tmp_path / "b", [frame(0, 3), frame(1, 4), frame(2, 5)])
+    out = tmp_path / "compare.png"
+    assert cli.main(["plot", str(a), str(b), "-o", str(out),
+                     "--write-script", "-y"]) == 0
+    svg = out.with_suffix(".svg")
+    assert "stroke-dasharray" not in svg.read_text(encoding="utf-8")
+    before = matplotlib_image(out)
+
+    subprocess.run([sys.executable, "redraw.py"], check=True, cwd=tmp_path,
+                   env=os.environ | {"MPLBACKEND": "Agg"})
+    assert "stroke-dasharray" not in svg.read_text(encoding="utf-8")
+    assert np.array_equal(before, matplotlib_image(out))
+
+
+def matplotlib_image(path):
+    """Pixels of a PNG, for comparing two figures."""
+    import matplotlib.image as mpimg
+    return mpimg.imread(path)
+
+
+def test_write_plot_svg_is_ungrouped_and_keeps_its_text(tmp_path):
+    series = [Series("a", [0, 1, 2], [1, 3, 2], run="a", column=MEAN)]
+    out = write_plot(series, tmp_path / "plot.png", dpi=50,
+                     xlabel="frame", ylabel="count", title="title text")
+    svg = out.with_suffix(".svg").read_text(encoding="utf-8")
+    assert "<g" not in svg  # no artist groups left
+    assert "ns0:" not in svg  # namespaces keep their plain prefixes
+    assert "title text" in svg  # the text is still there
+    assert "<text" in svg

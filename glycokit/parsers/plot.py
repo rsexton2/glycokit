@@ -7,20 +7,21 @@ from glycokit._cli_common import (
     add_color, add_option, add_plot_trajectories, glyco_parser,
 )
 from glycokit.config import (
-    FRAME_NAME, PLOT_RUNS_NAME, SASA_FRAME_NAME, SASA_Y_COLUMNS, X_COLUMNS,
-    Y_COLUMNS,
+    FRAME_NAME, PLOT_RUNS_NAME, PLOT_SCRIPT_NAME, SASA_FRAME_NAME,
+    SASA_Y_COLUMNS, X_COLUMNS, Y_COLUMNS,
 )
 
 
 def plot_runs_parser():
     parser = glyco_parser(
-        "glyco plot-runs",
+        "glyco plot",
         "Overlay the per-frame results of several finished glyco runs in "
         "one figure.", "example:\n"
-        "  glyco plot-runs glyco_a glyco_b -o compare.png\n"
-        "  glyco plot-runs runs/dc* --label-by params --x time\n"
-        "  glyco plot-runs runs/* --plot-trajectories separate\n"
-        "  glyco plot-runs sasa_a sasa_b --x-column time -o sasa.png\n",
+        "  glyco plot glyco_a glyco_b -o compare.png\n"
+        "  glyco plot runs/dc* --label-by params --x time\n"
+        "  glyco plot runs/* --plot-trajectories separate\n"
+        "  glyco plot sasa_a sasa_b --x-column time -o sasa.png\n"
+        "  glyco plot glyco_a glyco_b --write-script\n",
     )
     parser.add_argument(
         "outdirs", nargs="+", metavar="OUTDIR",
@@ -47,8 +48,14 @@ def plot_runs_parser():
     add_option(
         parser, ("--title", ), "figure title", dest="title", default=None)
     add_option(
-        parser, ("-o", "--output"), "PNG to write", dest="output",
+        parser, ("-o", "--output"), "figure to write: PNG, plus SVG (editable "
+        "text) and PDF with the same name", dest="output",
         default=PLOT_RUNS_NAME, metavar="PATH")
+    add_option(
+        parser, ("--write-script",), f"also write {PLOT_SCRIPT_NAME} in the "
+        "current directory: a Python script that redraws this figure from its "
+        "data, for fine-tuning (run it with python)", dest="write_script",
+        action="store_true")
     add_option(
         parser, ("-y", "--force"), "overwrite without prompting", dest="force",
         action="store_true")

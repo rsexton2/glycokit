@@ -614,17 +614,45 @@ def plot_series(
     return ax, hax
 
 
+PLOT_FORMATS = ("png", "svg", "pdf")
+
+
+def plot_paths(output):
+    """
+    The files written for ``output``: the same name with each of
+    :data:`PLOT_FORMATS` as suffix (``compare.png`` gives ``compare.png``,
+    ``compare.svg`` and ``compare.pdf``).
+
+    :rtype: list[pathlib.Path]
+    """
+    output = Path(output)
+    return [output.with_suffix(f".{fmt}") for fmt in PLOT_FORMATS]
+
+
 def write_plot(series, output, dpi=DPI, **kwargs):
     """
-    Plot `series` and save the figure.
+    Plot `series` and save the figure as PNG, SVG and PDF (see
+    :func:`plot_paths`).
 
+    SVG keeps text as text (``svg.fonttype: none``) and is ungrouped (see
+    :func:`glycokit.plotting.svg.ungroup_svg`), so each element is a single
+    object in a vector editor.  PDF embeds TrueType fonts.
+
+    :return: The PNG path (the requested output, suffix ``.png``).
     :rtype: pathlib.Path
     """
+    import matplotlib as mpl
     import matplotlib.pyplot as plt
 
-    output = Path(output)
+    from glycokit.plotting.svg import ungroup_svg
+
+    paths = plot_paths(output)
     ax, _hax = plot_series(series, **kwargs)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    ax.figure.savefig(output, dpi=dpi)
+    paths[0].parent.mkdir(parents=True, exist_ok=True)
+    with mpl.rc_context({"svg.fonttype": "none", "pdf.fonttype": 42}):
+        for path in paths:
+            ax.figure.savefig(path, dpi=dpi if path.suffix == ".png" else None)
+            if path.suffix == ".svg":
+                ungroup_svg(path)
     plt.close(ax.figure)
-    return output
+    return paths[0]
