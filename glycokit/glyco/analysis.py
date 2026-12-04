@@ -19,8 +19,11 @@ v2/cylinder       reproduces GLYCO-2
 import difflib
 import os
 
+import numba
 import numpy as np
 from MDAnalysis.analysis.base import AnalysisBase, Results
+from MDAnalysis.analysis.results import ResultsGroup
+from MDAnalysis.lib.log import ProgressBar
 
 from glycokit.config import VMD_SCRIPT_NAME, _BLOCKING_TESTS
 from glycokit.console import diagnostic, heading, style
@@ -28,12 +31,27 @@ from glycokit.glyco.blocking import BlockingMixin
 from glycokit.glyco.freesasa import SasaHostMixin
 from glycokit.glyco.selection import SelectionMixin
 from glycokit.glyco.writers import GlycoWriterMixin
-from glycokit.progress import write_progress_file
+from glycokit.progress import (
+    part_result, progress_backend_class, write_progress_file,
+)
 from glycokit.residue_output import ResidueOutputMixin
 from glycokit.utils import (
     _parser_defaults, heavy_atoms, resolve_device, resolve_glycan_selection,
     resolve_workers, validate_arguments,
 )
+
+
+def _first(arrs):
+    """Aggregator: the value every part agrees on (e.g. the SASA table)."""
+    return arrs[0]
+
+
+def _first_non_nan(arrs):
+    """Aggregator: per-frame values that only one part filled (rest NaN)."""
+    out = np.array(arrs[0], dtype=float)
+    for arr in arrs[1:]:
+        out = np.where(np.isnan(out), arr, out)
+    return out
 
 
 class GlycoAnalysis(
@@ -86,7 +104,7 @@ class GlycoAnalysis(
 
     # region init
 
-    _analysis_algorithm_is_parallelizable = False
+    _analysis_algorithm_is_parallelizable = True
     _vmd_script_name = VMD_SCRIPT_NAME
     _chimerax_script_name = "glyco_stats.cxc"
     _vmd_header = (
@@ -143,11 +161,11 @@ class GlycoAnalysis(
     @classmethod
     def get_supported_backends(cls):
         """
-        Backends usable with :meth:`run` (serial only).
+        Backends usable with :meth:`run`.
 
         :rtype: tuple[str]
         """
-        return ("serial", )
+        return ("serial", "multiprocessing")
 
     def __init__(self, u, verbose=False, *, _parser=None, _args=None, **kwargs):
         super().__init__(u.trajectory, verbose=verbose)
@@ -156,6 +174,10 @@ class GlycoAnalysis(
         self.progress_file = os.environ.get("GLYCO_PROGRESS_FILE")
         self._run_slice = {}
         self._write_outputs = True
+        # frame-parallel runs: the process that called run() and whether
+        # this instance is a worker's copy (set in _compute)
+        self._parent_pid = os.getpid()
+        self._in_worker = False
 
         # internal caches (reset again in _prepare)
         self._frame_cache = None
@@ -376,9 +398,12 @@ class GlycoAnalysis(
         Differences from the base class:
 
         * If ``start``, ``stop``, ``step`` and ``frames`` are all None, the
-        frame selection given at construction (``frame_start``,
-        ``frame_stop``, ``frame_step``, ``frame_list``) is used.
+          frame selection given at construction (``frame_start``,
+          ``frame_stop``, ``frame_step``, ``frame_list``) is used.
         * The same frame selection is used for the FreeSASA pass.
+        * With ``backend`` None, more than one worker and a CPU blocking test,
+          the analyzed frames run in a process pool (``n_workers``, or
+          ``-j``); the results are the same as for a serial run.
 
         :param bool write: Write the output files to ``outdir``; with False
             only ``results`` is filled (the writers stay callable).
@@ -395,6 +420,17 @@ class GlycoAnalysis(
             "frames": frames
         }
         self._write_outputs = bool(write)
+        if backend is None:
+            workers, n_sel = self._frame_workers(n_workers)
+            if workers > 1:
+                # one part per worker: every part pickles the analysis
+                # state once, so fewer parts means less copying
+                n_parts = n_parts or min(workers, n_sel)
+                backend = progress_backend_class()(
+                    n_workers=workers, desc="Running GLYCO Analysis",
+                    verbose=verbose, progress_file=self.progress_file)
+                n_workers, unsupported_backend = None, True
+                verbose, progressbar_kwargs = False, None
         return super().run(
             **self._run_slice, verbose=verbose, n_workers=n_workers,
             n_parts=n_parts, backend=backend,
@@ -402,15 +438,115 @@ class GlycoAnalysis(
             progressbar_kwargs=progressbar_kwargs,
         )
 
+    def _frame_workers(self, n_workers=None):
+        """
+        ``(workers, n_selected)`` for the current frame selection.
+
+        The GPU blocking test always runs in this process: all workers would
+        share one device, which measured slower than a serial run.
+
+        :param n_workers: Requested workers; None uses ``n_workers``.
+        :rtype: tuple[int, int]
+        """
+        s = self._run_slice
+        slicer = self._define_run_frames(
+            self._trajectory, start=s["start"], stop=s["stop"],
+            step=s["step"], frames=s["frames"])
+        n_sel = len(np.arange(self._trajectory.n_frames)[slicer])
+        mode = self._resolve_test()[0]
+        if resolve_device(self.device, mode, self._error) == "gpu":
+            return 1, n_sel
+        requested = self.n_workers if n_workers is None else n_workers
+        return min(resolve_workers(requested), max(1, n_sel)), n_sel
+
+    def __getstate__(self):
+        """Pickle state without the argparse parser (workers never parse)."""
+        state = self.__dict__.copy()
+        state["parser"] = None
+        return state
+
     # endregion
 
     # -------------------------------------------------------------
     # region Run Lifecycle
     # -------------------------------------------------------------
 
+    def _setup_frames(
+        self, trajectory, start=None, stop=None, step=None, frames=None
+    ):
+        """
+        Set the frame selection, then prepare the run once in this process
+        (AnalysisBase hook, called by :meth:`run` before any frame is
+        computed).
+
+        The analyzed frame numbers are set before :meth:`_prepare`, which
+        needs them (run index, FreeSASA frames). Workers receive the prepared
+        state and only run the frame loop.
+        """
+        super()._setup_frames(
+            trajectory, start=start, stop=stop, step=step, frames=frames)
+        slicer = self._define_run_frames(
+            trajectory, start=start, stop=stop, step=step, frames=frames)
+        self.frames = np.arange(trajectory.n_frames)[slicer]
+        self.n_frames = len(self.frames)
+        self.times = np.zeros(self.n_frames)
+        self._prepare()
+
+    def _compute(
+        self, indexed_frames, verbose=None, *, progressbar_kwargs=None
+    ):
+        """
+        Frame loop over one computation group (AnalysisBase hook).
+
+        ``indexed_frames`` rows are (analyzed-frame index, trajectory frame);
+        each frame writes to its analyzed-frame row, so the parts can be
+        merged by :meth:`_get_aggregator`. Runs in this process for a serial
+        run and in a worker process otherwise.
+        """
+        self._in_worker = os.getpid() != self._parent_pid
+        if self._in_worker:
+            # one process per part: no nested KD-tree or numba threads
+            self.n_workers = 1
+            numba.set_num_threads(1)
+        progressbar_kwargs = progressbar_kwargs or {}
+        if verbose is None:
+            verbose = getattr(self, "_verbose", False)
+
+        rows = np.asarray(indexed_frames[:, 0], dtype=np.intp)
+        self._prepare_sliced_trajectory(slicer=indexed_frames[:, 1])
+        for idx, ts in enumerate(
+            ProgressBar(self._sliced_trajectory, verbose=verbose,
+                        **progressbar_kwargs)
+        ):
+            self._frame_index = int(rows[idx])  # analyzed-frame row
+            self._ts = ts
+            self.frames[idx] = ts.frame
+            self.times[idx] = ts.time
+            self._single_frame()
+        return part_result(self)
+
+    def _get_aggregator(self):
+        """
+        How the results of frame-parallel parts are combined.
+
+        Each part fills only the analyzed-frame rows it computed; the other
+        rows keep their initial values (0 or NaN).
+
+        :rtype: MDAnalysis.analysis.results.ResultsGroup
+        """
+        return ResultsGroup(lookup={
+            "glycan_counts": ResultsGroup.ndarray_sum,
+            "n_surface_residues": ResultsGroup.ndarray_sum,
+            "n_blocked_pairs": ResultsGroup.ndarray_sum,
+            "mean_blocked_distance": _first_non_nan,
+            "frame_times": _first_non_nan,
+            "sasa": _first,
+            "trajectory_frames": _first,
+        })
+
     def _prepare(self):
         """Build atom groups, run FreeSASA and allocate results (AnalysisBase
-        hook)."""
+        hook; called once, from :meth:`_setup_frames`)."""
         # pylint: disable=too-many-locals,too-many-statements
 
         self.frame_count = 0
@@ -580,7 +716,8 @@ class GlycoAnalysis(
         )
 
         self.frame_count += 1
-        if (self.frame_count % self._progress_every == 0
+        if not self._in_worker and (
+                self.frame_count % self._progress_every == 0
                 or self.frame_count == self.n_frames):
             self._write_progress(self.frame_count, self.n_frames)
 

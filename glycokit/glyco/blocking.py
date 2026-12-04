@@ -19,8 +19,9 @@ from scipy.spatial import cKDTree
 
 from glycokit.config import _BOX_PREFILTER_EPS, _KD_PAD
 from glycokit.utils import (
-    _cylinder_blocked, _legacy_coords, _resid_labels, _sphere_blocked,
-    box_pairs, build_box_grid, set_box_threads,
+    _build_blocker_grid, _cylinder_blocked, _grid_sphere_hits,
+    _legacy_coords, _resid_labels, _sphere_blocked, box_pairs,
+    build_box_grid, set_box_threads,
 )
 
 
@@ -176,9 +177,41 @@ class BlockingMixin:
         ctx["R2"] = R * R
         ctx["r_max"] = float(R.max()) if len(R) else 0.0
         ctx["search_radius"] = ctx["r_max"]
+        # grid for the compiled sphere search; the cell must be at least
+        # twice the largest radius (see _grid_sphere_hits)
+        ctx["exclude_start_overlap"] = bool(exclude_start_overlap)
+        ctx["cell"] = 2.0 * ctx["r_max"] if ctx["r_max"] > 0 else 1.0
+        ctx["grid"] = (_build_blocker_grid(B, ctx["cell"])
+                       if len(B) else None)
         return ctx
 
-    def _blocking_hits(self, sub, i, g, dist, P, ctx, chunk=20000):
+    def _grid_hits(self, sub, i, g, dist, P64, ctx):
+        """
+        Sphere blocking hits for one start chunk, via the blocker grid.
+
+        Same hits as the KD-tree path in :meth:`_blocking_hits`; the own-atom
+        and own-residue exclusions are applied after the exact test.
+
+        :return: Lists like :meth:`_blocking_hits` (one entry, or none).
+        """
+        origin, dims, order, cell_start = ctx["grid"]
+        hit_k, hit_b = _grid_sphere_hits(
+            P64, ctx["G64"], ctx["B"], ctx["R2"], origin, ctx["cell"], dims,
+            order, cell_start, i, g, ctx["exclude_start_overlap"])
+        if len(hit_k) == 0:
+            return [], []
+        i_r, g_r = i[hit_k], g[hit_k]
+        keep = self.blocker_atoms.ix[hit_b] != self.start_atoms.ix[sub][i_r]
+        if ctx["exclude_own_residue"]:
+            keep &= (self._blocker_resindex[hit_b]
+                     != self._start_resindex[sub][i_r])
+        if not keep.any():
+            return [], []
+        jj, i_r, g_r = hit_b[keep], i_r[keep], g_r[keep]
+        out = np.stack([sub[i_r], jj, g_r], axis=1)
+        return [out], [dist[hit_k[keep]].astype(np.float64)]
+
+    def _blocking_hits(self, sub, i, g, dist, P, ctx, chunk=2000):
         """
         Blocking test on precomputed cutoff pairs (vdW or cylinder, from
         ``ctx['cylinder']``).
@@ -207,6 +240,8 @@ class BlockingMixin:
         # exact-test coordinates: pair dtype for the cylinder (GLYCO-2 float32),
         # float64 for the sphere test
         P_test, G_test = (P, ctx["G"]) if cyl else (P64, G64)
+        if not cyl and ctx["grid"] is not None:
+            return self._grid_hits(sub, i, g, dist, P64, ctx)
         reach = ctx["search_radius"] + _KD_PAD
         kw = self._kd_query_kwargs()
         blocker_ix = self.blocker_atoms.ix
@@ -250,9 +285,13 @@ class BlockingMixin:
         return out, dout
 
     def _iter_blocked_chunks(
-            self, start_idx, ctx, start_chunk=2000, chunk=20000):
+            self, start_idx, ctx, start_chunk=128, chunk=2000):
         """
         Yield cutoff pairs and their blockers per start chunk.
+
+        Keep ``start_chunk`` small: the cutoff pairs of one chunk (Python
+        neighbour lists and pair arrays) are the per-frame memory peak, which
+        was about 1.3 GB per frame at 2000 starts on the HIV system.
 
         :return: Generator of ``(start_ids, gly_ids, rows, dists)``.
         :rtype: collections.abc.Iterator[tuple]

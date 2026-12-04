@@ -20,7 +20,8 @@ from MDAnalysis.guesser.default_guesser import DefaultGuesser
 from MDAnalysis.guesser.tables import vdwradii
 
 from glycokit.progress import (
-    mda_progressbar_kwargs, parallel_map, progress_mode,
+    mda_progressbar_kwargs, parallel_map, part_result, progress_backend_class,
+    progress_mode,
 )
 from glycokit.residue_output import ResidueOutputMixin
 from glycokit.viewers.structure_io import pdb_chain_map
@@ -42,33 +43,6 @@ _FREESASA_ELEMENT_RADII = {
 
 # Fallback for other elements (ions, metals); may differ from the executable.
 _VDW_RADII = {str(k).strip().upper(): float(v) for k, v in vdwradii.items()}
-
-
-def _progress_backend_class():
-    """BackendBase subclass that moves a bar as computation groups finish."""
-    from MDAnalysis.analysis.backends import (  # pylint: disable=import-outside-toplevel
-        BackendBase,
-    )
-
-    class ProgressBackend(BackendBase):
-        """multiprocessing backend with a bar over computation groups."""
-
-        def __init__(
-                self, n_workers, *, desc="", verbose=None, progress_file=None):
-            super().__init__(n_workers=n_workers)
-            self._desc = desc
-            self._verbose = verbose
-            self._progress_file = progress_file
-
-        def _get_warnings(self):
-            return {}
-
-        def apply(self, func, computations):
-            return parallel_map(
-                func, computations, n_workers=self.n_workers, desc=self._desc,
-                unit="part", verbose=self._verbose)
-
-    return ProgressBackend
 
 
 def _freesasa_resname(name):
@@ -298,7 +272,7 @@ class FreesasaAnalysis(ResidueOutputMixin, AnalysisBase):
         if n > 1:
             # one part per worker would move the bar only n times
             parts = max(n, min(int(n_parts or 4 * n), n_sel))
-            backend = _progress_backend_class()(
+            backend = progress_backend_class()(
                 n_workers=n, desc=desc, verbose=verbose,
                 progress_file=progress_file)
             return self.run(
@@ -786,6 +760,15 @@ class FreesasaAnalysis(ResidueOutputMixin, AnalysisBase):
         )
 
     # -- parallel backends -------------------------------------------------
+
+    def _compute(self, indexed_frames, verbose=None, *, progressbar_kwargs=None):
+        """
+        Base frame loop; returns only the part's results (see
+        :func:`glycokit.progress.part_result`), not the Universe.
+        """
+        return part_result(super()._compute(
+            indexed_frames, verbose=verbose,
+            progressbar_kwargs=progressbar_kwargs))
 
     def _get_aggregator(self):
         """

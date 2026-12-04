@@ -10,6 +10,8 @@ import pytest
 from MDAnalysis.analysis.base import Results
 
 from glycokit.sasa import analysis as mfs
+from glycokit import progress
+from glycokit.progress import progress_backend_class
 from glycokit.sasa.analysis import FreesasaAnalysis
 from glycokit.utils import heavy_atoms
 
@@ -96,8 +98,8 @@ def test_progress_backend_uses_parallel_map(monkeypatch):
         calls.update(kwargs, items=list(items))
         return ["done"]
 
-    monkeypatch.setattr(mfs, "parallel_map", fake_map)
-    backend = mfs._progress_backend_class()(2, desc="d", verbose=True)
+    monkeypatch.setattr(progress, "parallel_map", fake_map)
+    backend = progress_backend_class()(2, desc="d", verbose=True)
     assert not backend._get_warnings()
     assert backend.apply(len, [1, 2]) == ["done"]
     assert calls == {
