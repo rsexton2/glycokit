@@ -1,3 +1,8 @@
+# Install into a virtual environment in the project folder (.venv):
+#   PIPENV_VENV_IN_PROJECT=1 pipenv install --dev
+# Pipenv reads this setting from the environment, not from this file.
+# .venv is git-ignored.
+
 [[source]]
 url = "https://pypi.org/simple"
 verify_ssl = true
@@ -23,5 +28,6 @@ pytest = "*"
 pytest-xdist = "*"
 pytest-cov = "*"
 
-[requires]
-python_version = "3.12"
+# No [requires] section: the package supports Python 3.9+ (pyproject.toml), and
+# Streamlit Community Cloud runs a different Python from the one this
+# Pipfile was first locked with.
