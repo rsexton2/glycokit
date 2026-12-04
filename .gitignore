@@ -241,5 +241,6 @@ poetry.lock
 
 # mdanalysis offsets for test files
 *offsets.npz
+*offsets.lock
 # numba cache of the glycokit test session (conftest.py)
 glycokit/tests/.numba_cache/
