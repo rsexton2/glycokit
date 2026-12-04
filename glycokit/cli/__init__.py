@@ -1,33 +1,29 @@
 """
-glyco command-line entry point (GlyCo, GLYcan COverage).
+Command-line entry point of glyco (GlyCo, GLYcan COverage).
 
 Subcommands::
 
     glyco run ...          glycan coverage analysis (glycokit.glyco)
     glyco standardize ...  normalise structure inputs (glycokit.standardize)
-    glyco app ...          start the GlyCo web app (glycokit.webapp)
+    glyco app ...          start the GlyCo web app (Streamlit)
     glyco sasa ...         per-residue FreeSASA analysis (glycokit.sasa)
+    glyco plot ...         combine plots from separate glyco runs (glycokit.plotting)
 
-Everything after the subcommand is passed unchanged to that module's
-``main(argv)``, so each subcommand keeps its own options and ``--help``.
+Each subcommand's handler is in its own module of this package; the
+analysis modules are imported inside the handlers, so --help stays fast.
 """
 
+
 import difflib
-import importlib
 import sys
 from importlib import metadata
 
+from glycokit.cli.app import _run_app
+from glycokit.cli.plot import _run_plot
+from glycokit.cli.run import _run_glyco
+from glycokit.cli.sasa import _run_sasa
+from glycokit.cli.standardize import _run_standardize
 from glycokit.console import error, style
-
-# subcommand -> (module with main(argv), one-line description)
-COMMANDS = {
-    "run": ("glycokit.glyco", "glycan coverage of protein surface residues"),
-    "standardize":
-    ("glycokit.standardize", "normalise structure inputs for glyco / GLYCO",
-     ),
-    "app": ("glycokit.webapp", "start the GlyCo web app (Streamlit)"),
-    "sasa": ("glycokit.sasa", "per-residue FreeSASA areas as PDB B-factors"),
-}
 
 
 def _version():
@@ -48,6 +44,16 @@ def _usage():
     ]
     lines += ["", "Run 'glyco <command> --help' for the options of a command."]
     return "\n".join(lines)
+
+
+COMMANDS = {
+    "run": (_run_glyco, "glycan coverage of protein surface residues"),
+    "standardize": (_run_standardize,
+                    "normalise structure inputs for glyco / GLYCO"),
+    "app": (_run_app, "start the GlyCo web app (Streamlit)"),
+    "sasa": (_run_sasa, "per-residue FreeSASA areas as PDB B-factors"),
+    "plot": (_run_plot, "combine plots from separate glyco runs"),
+}
 
 
 def main(argv=None):
@@ -80,14 +86,13 @@ def main(argv=None):
     if not rest and command != "app":
         rest = ["--help"]
 
-    module = importlib.import_module(
-        COMMANDS[command][0])  # lazy: only what is used
+    handler = COMMANDS[command][0]
 
     # argparse parsers without an explicit prog name it after sys.argv[0]
     old_argv0 = sys.argv[0]
     sys.argv[0] = f"glyco {command}"
     try:
-        status = module.main(rest)
+        status = handler(rest)
     except ValueError as e:
         if command != "standardize":
             raise
@@ -97,7 +102,3 @@ def main(argv=None):
     finally:
         sys.argv[0] = old_argv0
     return 0 if status is None else int(status)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -1,0 +1,31 @@
+name: glycokit-docs
+
+# Environment for building the Sphinx documentation (docs/source) on Linux.
+#
+# From the repository root:
+#   conda env create -f docs/environment.yml
+#   conda activate glycokit-docs
+#   make -C docs html        # output in docs/_build/html
+#
+# The GPU packages (cupy, numba-cuda) are left out: the docs do not need them.
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python>=3.11
+  - pip
+  - sphinx>=6.2.1
+  - furo
+  - sphinx-argparse
+  - sphinxcontrib-mermaid
+  - mdanalysis
+  - numpy
+  - scipy
+  - numba
+  - matplotlib
+  - pandas
+  - freesasa
+  - pip:
+    - mdanalysis-sphinx-theme
+    - ..  # the package itself; pip resolves this relative to docs/

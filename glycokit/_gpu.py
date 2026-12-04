@@ -21,19 +21,12 @@ except ImportError as exc:  # CPU-only install
         "(conda install -c conda-forge cupy numba-cuda)") from exc
 
 
-def is_available():
-    """True if a usable CUDA device is present."""
-    return cuda.is_available()
-
-
 @cuda.jit(device=True, inline=True)
 def _sphere_hit(px, py, pz, gx, gy, gz, bx, by, bz, r2, excl_overlap):
     # mirrors utils._sphere_blocked (float64)
     dx, dy, dz = gx - px, gy - py, gz - pz  # start -> glycan
     cx, cy, cz = bx - px, by - py, bz - pz  # start -> blocker
-    seg2 = dx * dx + dy * dy + dz * dz
-    if seg2 < 1e-12:
-        seg2 = 1e-12
+    seg2 = max(dx * dx + dy * dy + dz * dz, 1e-12)
     t = (cx * dx + cy * dy + cz * dz) / seg2
     if t < 0.0:
         t = 0.0
@@ -79,7 +72,7 @@ def blocked_pairs_kernel(
     out,
 ):
     """One thread per cutoff pair; ``out[k] = 1`` on the first blocking hit."""
-    k = cuda.grid(1)
+    k = cuda.grid(1)  # pylint: disable=no-value-for-parameter
     if k >= pi.size:
         return
     i, g = pi[k], gi[k]

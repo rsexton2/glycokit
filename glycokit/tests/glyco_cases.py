@@ -95,7 +95,7 @@ def validate(raw, where):
 def _read(path):
     path = Path(path)
     try:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         return json.loads(text) if path.suffix.lower() == ".json" else tomllib.loads(text)
     except (OSError, ValueError) as exc:     # TOML/JSON decode errors are ValueErrors
         raise CaseConfigError(f"{path}: {exc}") from exc

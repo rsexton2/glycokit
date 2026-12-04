@@ -1,9 +1,10 @@
-"""Launcher for the GlyCo Streamlit app (``glyco app``)."""
+"""
+Handler of glyco app: starts the Streamlit front end.
+"""
 
-import importlib.util
-import subprocess
+
 import sys
-from importlib import resources
+
 
 USAGE = """\
 usage: glyco app [STREAMLIT OPTIONS]
@@ -19,7 +20,7 @@ Stop the server with Ctrl+C.
 """
 
 
-def main(argv=None):
+def _run_app(argv=None):
     """
     Start the Streamlit app.
 
@@ -28,6 +29,10 @@ def main(argv=None):
     :return: Exit status of the Streamlit server.
     :rtype: int
     """
+    import importlib.util
+    import subprocess
+    from importlib import resources
+
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] in (["-h"], ["--help"]):
         print(USAGE)

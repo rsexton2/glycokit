@@ -34,7 +34,7 @@ def _split_caps(res, names, rep):
         pieces = [r]
         if {"CAY", "CY"} <= set(nm):
             k = next((j for j, n in enumerate(nm) if n not in CAP_N), len(nm))
-            if k == sum(n in CAP_N for n in nm) and k < len(nm):
+            if sum(n in CAP_N for n in nm) == k < len(nm):
                 pieces = [
                     replace(
                         r,
@@ -54,7 +54,7 @@ def _split_caps(res, names, rep):
         nm = names[last.start : last.stop]
         if {"NT", "CAT"} <= set(nm):
             k = next((j for j, n in enumerate(reversed(nm)) if n not in CAP_C), len(nm))
-            if k == sum(n in CAP_C for n in nm) and k < len(nm):
+            if sum(n in CAP_C for n in nm) == k < len(nm):
                 cut = last.stop - k
                 pieces[-1:] = [
                     replace(last, stop=cut),

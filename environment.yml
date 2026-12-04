@@ -6,18 +6,22 @@ channels:
 dependencies:
   - ca-certificates
   - certifi
-  - sel(linux): cupy
-  - sel(win): cupy
+  - cupy  # [not osx]
   - freesasa
+  - biotite
   - ipython
+  - matplotlib
   - mdanalysis
   - numba
   - numba-cuda
   - numpy
   - openssl
+  - pandas
   - pip
   - pip:
     - .
+    - py3dmol
+    - streamlit-molstar
   - pytest
   - pytest-cov
   - scipy

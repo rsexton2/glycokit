@@ -72,7 +72,7 @@ def _reference_classifier():
 
 
 def _caller(depth: int = 4) -> list[str]:
-    """Innermost frames outside this file, e.g. 'mdafreesasa.py:182 in _compute'."""
+    """Innermost frames outside this file, e.g. 'analysis.py:182 in _compute'."""
     out = []
     for fr in reversed(traceback.extract_stack()):
         if os.path.abspath(fr.filename) == _THIS_FILE:

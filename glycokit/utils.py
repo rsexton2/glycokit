@@ -17,7 +17,7 @@ import numpy as np
 import scipy
 from numba import njit, prange
 
-from glycokit import viewer_scripts as vs
+from glycokit.viewers import scripts as vs
 from glycokit.config import VMD_SCRIPT_NAME  # add to the existing import
 from glycokit.config import (
     _BLOCKING_TESTS, _BOX_PREFILTER_EPS, _HYDROGEN_NAME, DEFAULT_OUTDIR_NAME,
@@ -32,6 +32,22 @@ _DEVICES = ("auto", "cpu", "gpu")
 _GPU_MODES = ("default", )
 
 # ============= Helpers =============
+
+
+def _has_matplotlib():
+    return importlib.util.find_spec("matplotlib") is not None
+
+
+def prepare_plotting(fail):
+    """
+    CLI only: fail early if matplotlib is missing, and use the Agg backend
+    unless the user set MPLBACKEND.
+
+    :param callable fail: Called with a message if matplotlib is missing.
+    """
+    if not _has_matplotlib():
+        fail("--write-plots needs matplotlib (pip install matplotlib)")
+    os.environ.setdefault("MPLBACKEND", "Agg")
 
 
 def _fmt_float(value):
@@ -101,9 +117,61 @@ def _cylinder_blocked(P, G, B, i, g, j, r):
         & (np.linalg.norm(np.cross(q_pt1, vec), axis=1) <= const))
 
 
+@njit(cache=True)
+def _sphere_kernel(P, G, B, i, g, j, R2, exclude_start_overlap):
+    """
+    Compiled sphere test, one triple at a time (see :func:`_sphere_blocked`).
+
+    Same arithmetic as :func:`_sphere_blocked_numpy`: segment parameter
+    clipped to [0, 1], squared distance to the closest point compared with
+    ``R2`` (inclusive), and the start-overlap exclusion.
+    """
+    out = np.empty(len(i), dtype=np.bool_)
+    for k in range(len(i)):
+        pi, gi, bj = i[k], g[k], j[k]
+        px, py, pz = P[pi, 0], P[pi, 1], P[pi, 2]
+        dx, dy, dz = G[gi, 0] - px, G[gi, 1] - py, G[gi, 2] - pz
+        cx, cy, cz = B[bj, 0] - px, B[bj, 1] - py, B[bj, 2] - pz
+        seg_len2 = max(dx * dx + dy * dy + dz * dz, 1e-12)
+        t = (cx * dx + cy * dy + cz * dz) / seg_len2
+        t = min(max(t, 0.0), 1.0)
+        ex, ey, ez = cx - t * dx, cy - t * dy, cz - t * dz
+        hit = ex * ex + ey * ey + ez * ez <= R2[k]
+        if exclude_start_overlap:
+            hit = hit and (cx * cx + cy * cy + cz * cz > R2[k])
+        out[k] = hit
+    return out
+
+
 def _sphere_blocked(P, G, B, i, g, j, R2, exclude_start_overlap=True):
     """
-    Van der Waals sphere test.
+    Van der Waals sphere test (compiled; same result as
+    :func:`_sphere_blocked_numpy`).
+
+    :param numpy.ndarray P: Start-atom coordinates, shape (n, 3).
+    :param numpy.ndarray G: Glycan-atom coordinates, shape (m, 3).
+    :param numpy.ndarray B: Blocker coordinates, shape (k, 3).
+    :param numpy.ndarray i: Row indices into ``P``.
+    :param numpy.ndarray g: Row indices into ``G``.
+    :param numpy.ndarray j: Row indices into ``B``.
+    :param numpy.ndarray R2: Squared effective radius per triple.
+    :param bool exclude_start_overlap: Ignore blockers overlapping the start atom.
+    :return: Boolean mask, one entry per triple.
+    :rtype: numpy.ndarray
+    """
+    return _sphere_kernel(
+        np.ascontiguousarray(P, dtype=np.float64),
+        np.ascontiguousarray(G, dtype=np.float64),
+        np.ascontiguousarray(B, dtype=np.float64),
+        np.asarray(i, dtype=np.intp), np.asarray(g, dtype=np.intp),
+        np.asarray(j, dtype=np.intp),
+        np.ascontiguousarray(R2, dtype=np.float64),
+        bool(exclude_start_overlap))
+
+
+def _sphere_blocked_numpy(P, G, B, i, g, j, R2, exclude_start_overlap=True):
+    """
+    Van der Waals sphere test, vectorised NumPy (reference for the kernel).
 
     True where the closed segment ``P[i] -> G[g]`` touches the sphere of
     squared radius ``R2`` around ``B[j]``. With ``exclude_start_overlap``,
@@ -130,6 +198,101 @@ def _sphere_blocked(P, G, B, i, g, j, R2, exclude_start_overlap=True):
     if exclude_start_overlap:
         hit &= np.einsum("ij,ij->i", cp, cp) > R2
     return hit
+
+
+def _build_blocker_grid(B, cell):
+    """
+    Uniform grid over blocker coordinates, for :func:`_grid_sphere_hits`.
+
+    :param numpy.ndarray B: Blocker coordinates, shape (k, 3), k >= 1.
+    :param float cell: Cell edge in Å (>= twice the largest blocker radius).
+    :return: ``(origin, dims, order, cell_start)``: origin (3,), grid
+        dimensions (3,), blocker indices sorted by cell, and the start offset of
+        each cell in ``order`` (length ncells + 1).
+    :rtype: tuple[numpy.ndarray, ...]
+    """
+    B = np.ascontiguousarray(B, dtype=np.float64)
+    origin = B.min(axis=0) - cell
+    dims = np.floor((B.max(axis=0) - origin) / cell).astype(np.int64) + 2
+    c = np.floor((B - origin) / cell).astype(np.int64)
+    flat = c[:, 0] + dims[0] * (c[:, 1] + dims[1] * c[:, 2])
+    order = np.argsort(flat, kind="stable").astype(np.int64)
+    counts = np.bincount(flat, minlength=int(np.prod(dims)))
+    cell_start = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+    return origin, dims, order, cell_start
+
+
+@njit(cache=True)
+def _grid_sphere_hits(P, G, B, R2, origin, cell, dims, order, cell_start,
+                      ip, gp, exclude_start_overlap):
+    """
+    Sphere-test hits over all (start, glycan) pairs, found through a grid.
+
+    For each pair the segment is sampled every ``cell`` Å; the blockers in the
+    3x3x3 cells around each sample are tested exactly (same arithmetic as
+    :func:`_sphere_kernel`). This finds every blocker that touches the segment
+    when ``cell >= 2 * max(radius)``, because a blocker within ``R`` of a point
+    of the segment lies within ``R + cell/2 <= cell`` of the nearest sample.
+
+    :return: ``(pair, blocker)`` index arrays of the hits, pair-major.
+    :rtype: tuple[numpy.ndarray, numpy.ndarray]
+    """
+    n_blk = B.shape[0]
+    stamp = np.full(n_blk, -1, dtype=np.int64)  # last pair that tested b
+    cap = 1024
+    hit_k = np.empty(cap, dtype=np.int64)
+    hit_b = np.empty(cap, dtype=np.int64)
+    nh = 0
+    nx, ny, nz = dims[0], dims[1], dims[2]
+    for k in range(len(ip)):
+        pi, gi = ip[k], gp[k]
+        ax, ay, az = P[pi, 0], P[pi, 1], P[pi, 2]
+        dx, dy, dz = G[gi, 0] - ax, G[gi, 1] - ay, G[gi, 2] - az
+        length = math.sqrt(dx * dx + dy * dy + dz * dz)
+        n_steps = max(1, int(math.ceil(length / cell)))
+        for s in range(n_steps + 1):
+            t = s / n_steps
+            qx, qy, qz = ax + t * dx, ay + t * dy, az + t * dz
+            cx = int(math.floor((qx - origin[0]) / cell))
+            cy = int(math.floor((qy - origin[1]) / cell))
+            cz = int(math.floor((qz - origin[2]) / cell))
+            for ox in range(-1, 2):
+                x = cx + ox
+                if x < 0 or x >= nx:
+                    continue
+                for oy in range(-1, 2):
+                    y = cy + oy
+                    if y < 0 or y >= ny:
+                        continue
+                    for oz in range(-1, 2):
+                        z = cz + oz
+                        if z < 0 or z >= nz:
+                            continue
+                        c = x + nx * (y + ny * z)
+                        for idx in range(cell_start[c], cell_start[c + 1]):
+                            b = order[idx]
+                            if stamp[b] == k:
+                                continue
+                            stamp[b] = k
+                            cx_, cy_, cz_ = B[b, 0] - ax, B[b, 1] - ay, B[b, 2] - az
+                            seg2 = max(dx * dx + dy * dy + dz * dz, 1e-12)
+                            tt = (cx_ * dx + cy_ * dy + cz_ * dz) / seg2
+                            tt = min(max(tt, 0.0), 1.0)
+                            ex = cx_ - tt * dx
+                            ey = cy_ - tt * dy
+                            ez = cz_ - tt * dz
+                            hit = ex * ex + ey * ey + ez * ez <= R2[b]
+                            if hit and exclude_start_overlap:
+                                hit = (cx_ * cx_ + cy_ * cy_ + cz_ * cz_) > R2[b]
+                            if hit:
+                                if nh == cap:
+                                    cap *= 2
+                                    hit_k = np.resize(hit_k, cap)
+                                    hit_b = np.resize(hit_b, cap)
+                                hit_k[nh] = k
+                                hit_b[nh] = b
+                                nh += 1
+    return hit_k[:nh], hit_b[:nh]
 
 
 def _first_altloc(ag):
@@ -385,7 +548,7 @@ def box_pairs(
                 a = G[gi, 0] - p[0]
                 b = G[gi, 1] - p[1]
                 c = G[gi, 2] - p[2]
-                if not (math.sqrt(a * a + b * b + c * c) < lim):
+                if not math.sqrt(a * a + b * b + c * c) < lim:
                     continue  # conservative prefilter
                 diff[0] = a
                 diff[1] = b
@@ -768,8 +931,10 @@ def planned_outputs(outdir, cfg):
         name for name, flag in OUTPUT_FILES.items()
         if flag is None or getattr(cfg, flag)
     ]
-    top = getattr(cfg, "top", None)
-    if getattr(cfg, "write_vmd", False) and top and not vs.vmd_readable(top):
+
+    path = vs.resolve_structure(cfg, getattr(cfg, "universe", None))
+    if getattr(cfg, "write_vmd", False) and (path is None
+                                             or not vs.vmd_readable(path)):
         names.append(vs.vmd_structure_name(VMD_SCRIPT_NAME))
     return [os.path.join(outdir, name) for name in names]
 
@@ -878,15 +1043,3 @@ def resolve_workers(n):
         return max(1, len(os.sched_getaffinity(0)))
     except AttributeError:
         return max(1, os.cpu_count() or 1)
-
-
-def prepare_plotting(fail):
-    """
-    CLI only: fail early if matplotlib is missing, and use the Agg backend
-    unless the user set MPLBACKEND.
-
-    :param callable fail: Called with a message if matplotlib is missing.
-    """
-    if importlib.util.find_spec("matplotlib") is None:
-        fail("--write-plots needs matplotlib (pip install matplotlib)")
-    os.environ.setdefault("MPLBACKEND", "Agg")

@@ -4,7 +4,7 @@ PDB output that keeps the chain and segment IDs of the Universe.
 Written by MDAnalysis' PDBWriter; afterwards column 22 (chain ID) and
 columns 73-76 (segment ID) of every ATOM/HETATM record are set from the
 Universe, because the writer replaces blank or non-standard chain IDs
-with 'X'. Only MDAnalysis is imported, so viewer_scripts.py can use it.
+with 'X'. Only MDAnalysis is imported, so viewers/scripts.py can use it.
 """
 
 import re
