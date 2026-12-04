@@ -32,6 +32,7 @@ Indices and tables
    app
    modes
    outputs
+   calculations
 
 .. toctree::
    :maxdepth: 2
