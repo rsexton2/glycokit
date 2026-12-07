@@ -6,7 +6,8 @@ channels:
 dependencies:
   - ca-certificates
   - certifi
-  - cupy  # [not osx]
+  - sel(linux): cupy
+  - sel(win): cupy
   - freesasa
   - biotite
   - ipython
