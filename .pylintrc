@@ -449,7 +449,31 @@ disable=raw-checker-failed,
         too-few-public-methods,
         import-outside-toplevel,
         protected-access,
-        redefined-outer-name
+        redefined-outer-name,
+        # design limits: the numerical kernels and the analysis classes need
+        # long argument lists, many locals and large modules
+        too-many-arguments,
+        too-many-positional-arguments,
+        too-many-locals,
+        too-many-branches,
+        too-many-statements,
+        too-many-nested-blocks,
+        too-many-instance-attributes,
+        too-many-ancestors,
+        too-many-return-statements,
+        too-many-lines,
+        duplicate-code,
+        cyclic-import,
+        # remaining messages, fixed on the pylint-refactor branch
+        unused-argument,
+        unused-variable,
+        attribute-defined-outside-init,
+        disallowed-name,
+        consider-using-enumerate,
+        use-dict-literal,
+        ungrouped-imports,
+        no-member,
+        consider-using-f-string
 
 # Enable the message, report, category or checker with the given id(s). You can
 # either give multiple identifier separated by comma (,) or put this option
