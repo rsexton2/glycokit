@@ -9,15 +9,20 @@ dependencies:
   - sel(linux): cupy
   - sel(win): cupy
   - freesasa
+  - biotite
   - ipython
+  - matplotlib
   - mdanalysis
   - numba
   - numba-cuda
   - numpy
   - openssl
+  - pandas
   - pip
   - pip:
     - .
+    - py3dmol
+    - streamlit-molstar
   - pytest
   - pytest-cov
   - scipy

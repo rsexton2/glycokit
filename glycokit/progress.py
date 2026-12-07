@@ -15,10 +15,40 @@ import contextlib
 import json
 import os
 import sys
+from collections import namedtuple
 
 from MDAnalysis.lib.log import ProgressBar
 
 from glycokit.console import is_tty
+
+# What a frame-parallel part sends back to the parent: the analyzed frames,
+# their times and the results. The analysis object itself (with its
+# Universe) is not sent back.
+PartResult = namedtuple("PartResult", "frames times results")
+
+
+def part_result(analysis):
+    """:class:`PartResult` of a computed analysis part."""
+    return PartResult(analysis.frames, analysis.times, analysis.results)
+
+
+def _disable_tqdm_process_lock():
+    """
+    Stop tqdm from creating a multiprocessing RLock.
+
+    tqdm creates one on first use and keeps it for the life of the process;
+    multiprocessing then reports it as a leaked semaphore at exit. glyco
+    draws its bars in the parent only, so tqdm's thread lock is enough.
+    """
+    try:
+        from tqdm.std import TqdmDefaultWriteLock
+    except ImportError:  # pragma: no cover
+        return
+    if not hasattr(TqdmDefaultWriteLock, "mp_lock"):
+        TqdmDefaultWriteLock.mp_lock = None
+
+
+_disable_tqdm_process_lock()
 
 #: switches every bar off (batch jobs, tests)
 NO_PROGRESS_ENV = "GLYCO_NO_PROGRESS"
@@ -42,7 +72,7 @@ def progress_mode(verbose=None, stream=None):
     ``'bar'`` or ``'off'`` for the given verbosity.
 
     ``verbose`` None means auto: a bar only on a terminal. The "1" tests
-    match console.use_color and glyco.main.
+    match console.use_color and the glyco CLI (cli.main).
     """
     env = os.environ
     if env.get(NO_PROGRESS_ENV) == "1" or env.get(STREAMLIT_ENV) == "1":
@@ -200,3 +230,30 @@ def parallel_map(
                 out.append(result.get())
                 bar.update(1)
         return out
+
+
+def progress_backend_class():
+    """BackendBase subclass that moves a bar as computation groups finish."""
+    from MDAnalysis.analysis.backends import (  # pylint: disable=import-outside-toplevel
+        BackendBase,
+    )
+
+    class ProgressBackend(BackendBase):
+        """multiprocessing backend with a bar over computation groups."""
+
+        def __init__(
+                self, n_workers, *, desc="", verbose=None, progress_file=None):
+            super().__init__(n_workers=n_workers)
+            self._desc = desc
+            self._verbose = verbose
+            self._progress_file = progress_file
+
+        def _get_warnings(self):
+            return {}
+
+        def apply(self, func, computations):
+            return parallel_map(
+                func, computations, n_workers=self.n_workers, desc=self._desc,
+                unit="part", verbose=self._verbose)
+
+    return ProgressBackend

@@ -5,13 +5,14 @@ them in write_vmd_user_script() and write_chimerax_script().
 """
 # pylint: disable=too-many-arguments,too-many-locals
 import math
+import os
 import re
 from pathlib import Path
 
 import numpy as np
 from MDAnalysis.exceptions import NoDataError
 
-from glycokit.structure_io import write_pdb
+from glycokit.viewers.structure_io import write_pdb
 
 __all__ = [
     "index_ranges", "residue_atom_rows", "tcl_quote", "topology_file",
@@ -27,6 +28,21 @@ VMD_TOPOLOGY_SUFFIXES = frozenset(
 # ---------------------------------------------------------------- helpers
 
 
+def resolve_structure(cfg=None, universe=None):
+    """Existing structure file the viewer scripts can load, or None."""
+    for cand in (getattr(cfg, "top", None), getattr(universe, "filename",
+                                                    None)):
+        if cand is None:
+            continue
+        try:
+            path = os.fspath(cand)  # NamedStream / Path / None-safe
+        except TypeError:
+            continue
+        if os.path.isfile(path):
+            return os.path.abspath(path)
+    return None
+
+
 def vmd_readable(path):
     """True if VMD can load ``path`` as a structure (by extension)."""
     return Path(path).suffix.lower() in VMD_TOPOLOGY_SUFFIXES
@@ -38,9 +54,9 @@ def vmd_structure_name(script_name):
 
 
 def needs_vmd_structure(universe):
-    """True if the Universe's topology file exists but VMD cannot read it."""
+    """True when VMD cannot load the Universe's own topology file."""
     name = getattr(universe, "filename", None)
-    return bool(name) and not vmd_readable(name)
+    return not name or not vmd_readable(name)
 
 
 def write_vmd_structure(universe, output):
@@ -178,19 +194,38 @@ def write_vmd_user_script(
         raise ValueError("atoms contains duplicates")
 
     universe = atoms.universe if universe is None else universe
-    source = (
-        topology_file(universe, label)
-        if topology is None else Path(topology).resolve())
-    trajectories = (
-        trajectory_files(universe, label)
-        if trajectories is None else [Path(t).resolve() for t in trajectories])
-    # a single-structure input lists its topology as the trajectory too
-    trajectories = [t for t in trajectories if t != source]
+
+    # topology: explicit > the Universe's file > a PDB we write ourselves
+    if topology is not None:
+        source = Path(topology).resolve()
+    elif getattr(universe, "filename", None):
+        source = topology_file(universe, label)
+    else:
+        source = None
+    if source is None and structure_out is None:
+        topology_file(universe, label)  # raises: no file, nowhere to write one
+
+    # trajectories are only needed when VMD loads a real topology file
+    if trajectories is not None:
+        trajectories = [Path(t).resolve() for t in trajectories]
+    elif source is None:
+        trajectories = []
+    else:
+        trajectories = trajectory_files(universe, label)
+
+    if source is not None:
+        # a single-structure input lists its topology as the trajectory too
+        trajectories = [t for t in trajectories if t != source]
+
     if n_traj_frames is None:
         n_traj_frames = universe.trajectory.n_frames
 
-    topology = source
-    if not vmd_readable(source):
+    if source is None:
+        topology = write_vmd_structure(universe, structure_out).resolve()
+        header = (
+            *header, f"Structure: {topology.name} (written from the "
+            "Universe, which has no topology file)")
+    elif not vmd_readable(source):
         if structure_out is None:
             raise ValueError(
                 f"{label}: VMD cannot read {source.name}; pass "
@@ -199,6 +234,8 @@ def write_vmd_user_script(
         header = (
             *header, f"Structure: {topology.name} (written from "
             f"{source.name}, which VMD cannot read)")
+    else:
+        topology = source
 
     if scale is None:
         finite = vals[np.isfinite(vals)]

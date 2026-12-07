@@ -1,8 +1,8 @@
 """
 Shared building blocks for the glyco command-line parsers.
 
-Standard library only: imported by parsers.py and compare_parsers.py,
-and must not import any other glycokit module.
+Standard library only: imported by the parsers package and must not import any other
+glycokit module.
 """
 
 import argparse

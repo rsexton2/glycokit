@@ -1,23 +1,23 @@
-"""Command-line entry point of ``glyco standardize``."""
+"""
+Handler of glyco standardize.
+"""
+
 
 from glycokit.console import heading, info, set_color_mode, style, warning
-from glycokit.parsers import standardize_parser
-from glycokit.standardize.core import (
-    default_output_prefix,
-    normalise_output_prefix,
-    standardize,
-    verify,
-)
-from glycokit.standardize.model import StandardizeOptions
 
 
-def main(argv=None):
+def _run_standardize(argv=None):
     """
     Command-line entry point: standardize, verify and print the report summary.
 
     :param argv: Arguments (default: ``sys.argv[1:]``).
     :type argv: list[str] or None
     """
+    from glycokit.parsers import standardize_parser
+    from glycokit.standardize.core import (
+        default_output_prefix, normalise_output_prefix, standardize, verify,
+    )
+    from glycokit.standardize.model import StandardizeOptions
 
     p = standardize_parser()
     a = p.parse_args(argv)
