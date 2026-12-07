@@ -1,0 +1,15 @@
+# Dependencies for Streamlit Community Cloud (the platform reads this file
+# from the app's folder, glycokit/, before the root environment.yml).
+# Pip resolves "." from the repository root, where the platform runs.
+.
+MDAnalysis>=2.0
+numpy
+scipy
+numba
+freesasa
+matplotlib
+pandas
+biotite
+streamlit
+py3dmol
+streamlit-molstar
