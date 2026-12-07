@@ -46,8 +46,8 @@ class FrameMixin:
     def _trajectory_names(self):
         """Basename of every -b/--traj file, in reader order."""
         reader = self.u.trajectory
-        names = getattr(reader, "filenames", None)  # ChainReader
-        if names:
+        names = getattr(reader, "filenames", None)  # ChainReader (ndarray)
+        if names is not None and len(names) > 0:
             return [os.path.basename(str(n)) for n in names]
         name = getattr(reader, "filename", None)
         return [os.path.basename(str(name))] if name else [""]
